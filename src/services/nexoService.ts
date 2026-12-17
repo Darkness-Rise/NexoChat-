@@ -17,6 +17,8 @@ import type {
   RealtimeStatus,
   ServerChannelRow,
   ServerMembership,
+  ServerMemberWithProfile,
+  ServerRole,
   ServerRow,
   UserProfileRow,
 } from '../types/nexochat';
@@ -119,6 +121,10 @@ export function getChannelChatId(channelId: string): string {
   return `channel:${channelId}`;
 }
 
+export function getServerInviteCode(server: ServerRow): string {
+  return (server.InviteCode ?? server.inviteCode ?? '').trim();
+}
+
 export function generateRandomInviteCode(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code = '';
@@ -126,6 +132,18 @@ export function generateRandomInviteCode(): string {
     code += alphabet.charAt(Math.floor(Math.random() * alphabet.length));
   }
   return code;
+}
+
+function isUnknownAttributeError(err: unknown, attrName?: string): boolean {
+  if (!(err instanceof AppwriteException)) return false;
+  if (err.code !== 400) return false;
+  const msg = (err.message || '').toLowerCase();
+  const isAttrErr =
+    msg.includes('unknown attribute') ||
+    msg.includes('attribute not found') ||
+    err.type === 'document_invalid_structure';
+  if (!isAttrErr) return false;
+  return attrName ? msg.includes(attrName.toLowerCase()) : true;
 }
 
 function isQueryIndexError(err: unknown): boolean {
@@ -652,20 +670,33 @@ export async function createServer(input: CreateServerInput): Promise<{
   }
 
   const inviteCode = generateRandomInviteCode();
-  const serverPayload: Omit<ServerRow, keyof Models.Row> = {
+  const basePayload = {
     name: cleanName,
     ownerId: input.ownerId,
-    inviteCode,
     ...(cleanIconUrl ? { iconUrl: cleanIconUrl } : {}),
   };
 
-  // 1. Create row in Servidores
-  const server = await tablesDB.createRow<ServerRow>({
-    databaseId: APPWRITE_CONFIG.databaseId,
-    tableId: APPWRITE_CONFIG.tables.servers,
-    rowId: ID.unique(),
-    data: serverPayload,
-  });
+  // 1. Create row in Servidores (primary field InviteCode, fallback inviteCode)
+  let server: ServerRow;
+  try {
+    server = await tablesDB.createRow<ServerRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.servers,
+      rowId: ID.unique(),
+      data: { ...basePayload, InviteCode: inviteCode },
+    });
+  } catch (err) {
+    if (isUnknownAttributeError(err, 'InviteCode')) {
+      server = await tablesDB.createRow<ServerRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.servers,
+        rowId: ID.unique(),
+        data: { ...basePayload, inviteCode },
+      });
+    } else {
+      throw err;
+    }
+  }
 
   // 2. Create row in Miembros with role = "owner"
   const member = await tablesDB.createRow<MemberRow>({
@@ -701,6 +732,41 @@ export async function createServer(input: CreateServerInput): Promise<{
   };
 }
 
+async function findServersByInviteCode(cleanCode: string): Promise<ServerRow[]> {
+  try {
+    const res = await tablesDB.listRows<ServerRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.servers,
+      queries: [Query.equal('InviteCode', cleanCode), Query.limit(5)],
+    });
+    return res.rows;
+  } catch (err) {
+    if (isQueryIndexError(err) || isUnknownAttributeError(err)) {
+      try {
+        const res = await tablesDB.listRows<ServerRow>({
+          databaseId: APPWRITE_CONFIG.databaseId,
+          tableId: APPWRITE_CONFIG.tables.servers,
+          queries: [Query.equal('inviteCode', cleanCode), Query.limit(5)],
+        });
+        return res.rows;
+      } catch (innerErr) {
+        if (isQueryIndexError(innerErr) || isUnknownAttributeError(innerErr)) {
+          const res = await tablesDB.listRows<ServerRow>({
+            databaseId: APPWRITE_CONFIG.databaseId,
+            tableId: APPWRITE_CONFIG.tables.servers,
+            queries: [Query.limit(100)],
+          });
+          return res.rows.filter(
+            (s) => normalizeInviteCode(getServerInviteCode(s)) === cleanCode
+          );
+        }
+        throw innerErr;
+      }
+    }
+    throw err;
+  }
+}
+
 export async function joinServerByInviteCode(input: {
   inviteCode: string;
   userId: string;
@@ -710,29 +776,8 @@ export async function joinServerByInviteCode(input: {
     throw new Error('Ingresa un código de invitación válido.');
   }
 
-  let matchedServer: ServerRow | null = null;
-  try {
-    const res = await tablesDB.listRows<ServerRow>({
-      databaseId: APPWRITE_CONFIG.databaseId,
-      tableId: APPWRITE_CONFIG.tables.servers,
-      queries: [Query.equal('inviteCode', cleanCode), Query.limit(1)],
-    });
-    matchedServer = res.rows[0] ?? null;
-  } catch (err) {
-    if (isQueryIndexError(err)) {
-      const res = await tablesDB.listRows<ServerRow>({
-        databaseId: APPWRITE_CONFIG.databaseId,
-        tableId: APPWRITE_CONFIG.tables.servers,
-        queries: [Query.limit(100)],
-      });
-      matchedServer =
-        res.rows.find(
-          (s) => (s.inviteCode || '').trim().toUpperCase() === cleanCode
-        ) ?? null;
-    } else {
-      throw err;
-    }
-  }
+  const matched = await findServersByInviteCode(cleanCode);
+  const matchedServer = matched[0] ?? null;
 
   if (!matchedServer) {
     throw new Error(`No existe ningún servidor con el código "${cleanCode}".`);
@@ -821,29 +866,7 @@ export async function checkInviteCodeAvailability(
     return { available: false, clean: validation.clean };
   }
 
-  let rows: ServerRow[] = [];
-  try {
-    const res = await tablesDB.listRows<ServerRow>({
-      databaseId: APPWRITE_CONFIG.databaseId,
-      tableId: APPWRITE_CONFIG.tables.servers,
-      queries: [Query.equal('inviteCode', validation.clean), Query.limit(5)],
-    });
-    rows = res.rows;
-  } catch (err) {
-    if (isQueryIndexError(err)) {
-      const res = await tablesDB.listRows<ServerRow>({
-        databaseId: APPWRITE_CONFIG.databaseId,
-        tableId: APPWRITE_CONFIG.tables.servers,
-        queries: [Query.limit(100)],
-      });
-      rows = res.rows.filter(
-        (s) => normalizeInviteCode(s.inviteCode || '') === validation.clean
-      );
-    } else {
-      throw err;
-    }
-  }
-
+  const rows = await findServersByInviteCode(validation.clean);
   const conflict = rows.find((s) => s.$id !== currentServerId);
   return {
     available: !conflict,
@@ -851,10 +874,10 @@ export async function checkInviteCodeAvailability(
   };
 }
 
-export async function updateServerSettings(input: {
+export async function updateServerOverview(input: {
   serverId: string;
   name: string;
-  inviteCode: string;
+  iconUrl: string;
 }): Promise<ServerRow> {
   const cleanName = input.name.trim();
   if (cleanName.length < 2) {
@@ -864,6 +887,26 @@ export async function updateServerSettings(input: {
     throw new Error('El nombre del servidor no puede superar los 64 caracteres.');
   }
 
+  const cleanIcon = input.iconUrl.trim();
+  if (cleanIcon && !/^https?:\/\/.+/i.test(cleanIcon)) {
+    throw new Error('La URL del icono debe empezar por http:// o https://.');
+  }
+
+  return await tablesDB.updateRow<ServerRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.servers,
+    rowId: input.serverId,
+    data: {
+      name: cleanName,
+      iconUrl: cleanIcon ? cleanIcon : null,
+    },
+  });
+}
+
+export async function updateServerInviteCode(input: {
+  serverId: string;
+  inviteCode: string;
+}): Promise<ServerRow> {
   const codeValidation = validateInviteCodeFormat(input.inviteCode);
   if (!codeValidation.valid) {
     throw new Error(codeValidation.error || 'El código de invitación no es válido.');
@@ -879,14 +922,43 @@ export async function updateServerSettings(input: {
     );
   }
 
-  return await tablesDB.updateRow<ServerRow>({
-    databaseId: APPWRITE_CONFIG.databaseId,
-    tableId: APPWRITE_CONFIG.tables.servers,
-    rowId: input.serverId,
-    data: {
-      name: cleanName,
-      inviteCode: codeValidation.clean,
-    },
+  try {
+    return await tablesDB.updateRow<ServerRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.servers,
+      rowId: input.serverId,
+      data: {
+        InviteCode: codeValidation.clean,
+      },
+    });
+  } catch (err) {
+    if (isUnknownAttributeError(err, 'InviteCode')) {
+      return await tablesDB.updateRow<ServerRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.servers,
+        rowId: input.serverId,
+        data: {
+          inviteCode: codeValidation.clean,
+        },
+      });
+    }
+    throw err;
+  }
+}
+
+export async function updateServerSettings(input: {
+  serverId: string;
+  name: string;
+  inviteCode: string;
+}): Promise<ServerRow> {
+  await updateServerOverview({
+    serverId: input.serverId,
+    name: input.name,
+    iconUrl: '',
+  });
+  return await updateServerInviteCode({
+    serverId: input.serverId,
+    inviteCode: input.inviteCode,
   });
 }
 
@@ -907,8 +979,77 @@ async function listMembersByServer(serverId: string): Promise<MemberRow[]> {
       });
       return res.rows.filter((m) => m.serverId === serverId);
     }
-    return [];
+    throw err;
   }
+}
+
+const ROLE_PRIORITY: Record<string, number> = {
+  owner: 0,
+  admin: 1,
+  moderator: 2,
+  member: 3,
+};
+
+export async function listServerMembersWithProfiles(
+  serverId: string
+): Promise<ServerMemberWithProfile[]> {
+  const members = await listMembersByServer(serverId);
+  if (members.length === 0) return [];
+
+  const uniqueUserIds = Array.from(
+    new Set(members.map((m) => m.userId).filter(Boolean))
+  );
+
+  const profileMap = new Map<string, UserProfileRow>();
+  if (uniqueUserIds.length > 0) {
+    try {
+      const res = await tablesDB.listRows<UserProfileRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.users,
+        queries: [Query.equal('uid', uniqueUserIds), Query.limit(100)],
+      });
+      for (const p of res.rows) {
+        profileMap.set(p.uid, p);
+      }
+    } catch {
+      const fetched = await Promise.all(
+        uniqueUserIds.map((uid) => getProfileByUid(uid).catch(() => null))
+      );
+      for (const p of fetched) {
+        if (p) profileMap.set(p.uid, p);
+      }
+    }
+  }
+
+  return members
+    .map((member) => ({
+      member,
+      profile: profileMap.get(member.userId) ?? null,
+    }))
+    .sort((a, b) => {
+      const rankA = ROLE_PRIORITY[a.member.role] ?? 99;
+      const rankB = ROLE_PRIORITY[b.member.role] ?? 99;
+      if (rankA !== rankB) return rankA - rankB;
+      const nameA = a.profile?.username || a.member.userId;
+      const nameB = b.profile?.username || b.member.userId;
+      return nameA.localeCompare(nameB, 'es');
+    });
+}
+
+export async function updateMemberRole(
+  memberRowId: string,
+  role: ServerRole
+): Promise<MemberRow> {
+  return await tablesDB.updateRow<MemberRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.members,
+    rowId: memberRowId,
+    data: { role },
+  });
+}
+
+export async function kickServerMember(memberRowId: string): Promise<void> {
+  await leaveServerMembership(memberRowId);
 }
 
 export async function deleteServer(serverId: string): Promise<void> {
@@ -983,7 +1124,7 @@ export async function listServerChannels(
 export async function createServerChannel(input: {
   serverId: string;
   name: string;
-  type?: string;
+  type?: 'text' | 'announcements' | string;
 }): Promise<ServerChannelRow> {
   const cleanName = input.name.trim().toLowerCase().replace(/\s+/g, '-');
   if (cleanName.length < 2) {
@@ -1001,6 +1142,30 @@ export async function createServerChannel(input: {
       serverId: input.serverId,
       name: cleanName,
       type: input.type || 'text',
+    },
+  });
+}
+
+export async function updateServerChannel(input: {
+  channelId: string;
+  name: string;
+  type?: 'text' | 'announcements' | string;
+}): Promise<ServerChannelRow> {
+  const cleanName = input.name.trim().toLowerCase().replace(/\s+/g, '-');
+  if (cleanName.length < 2) {
+    throw new Error('El nombre del canal debe tener al menos 2 caracteres.');
+  }
+  if (cleanName.length > 48) {
+    throw new Error('El nombre del canal no puede superar los 48 caracteres.');
+  }
+
+  return await tablesDB.updateRow<ServerChannelRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.serverChannels,
+    rowId: input.channelId,
+    data: {
+      name: cleanName,
+      ...(input.type ? { type: input.type } : {}),
     },
   });
 }

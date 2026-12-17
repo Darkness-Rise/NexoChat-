@@ -21,25 +21,33 @@ export interface ServerRow extends Models.Row {
   name: string;
   iconUrl?: string | null;
   ownerId: string;
-  inviteCode: string;
+  InviteCode?: string;
+  inviteCode?: string;
 }
 
 export interface ServerChannelRow extends Models.Row {
   serverId: string;
   name: string;
-  type: string;
+  type: 'text' | 'announcements' | string;
 }
+
+export type ServerRole = 'owner' | 'admin' | 'moderator' | 'member';
 
 export interface MemberRow extends Models.Row {
   serverId: string;
   userId: string;
-  role: string;
+  role: ServerRole | string;
 }
 
 export interface ServerMembership {
   server: ServerRow;
-  role: string;
+  role: ServerRole | string;
   memberRowId: string;
+}
+
+export interface ServerMemberWithProfile {
+  member: MemberRow;
+  profile: UserProfileRow | null;
 }
 
 export interface MessageRow extends Models.Row {

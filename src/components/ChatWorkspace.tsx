@@ -19,6 +19,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Megaphone,
   MessageCircle,
   Moon,
   Plus,
@@ -31,6 +32,7 @@ import {
   Trash2,
   UserMinus,
   UserPlus,
+  Users,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -45,6 +47,7 @@ import {
   getChannelChatId,
   getPrivateInboxChatId,
   getProfileByUid,
+  getServerInviteCode,
   isDmMessageBetween,
   leaveServerMembership,
   listChannels,
@@ -74,7 +77,7 @@ import { CreateServerChannelModal } from './CreateServerChannelModal';
 import { ErrorBanner } from './ErrorBanner';
 import { ProfileSetupView } from './ProfileSetupView';
 import { ServerModal } from './ServerModal';
-import { ServerSettingsModal } from './ServerSettingsModal';
+import { ServerSettingsView } from './ServerSettingsView';
 
 interface ChatWorkspaceProps {
   accountUser: Models.User<Models.Preferences>;
@@ -745,6 +748,11 @@ export function ChatWorkspace({
           setServerChannels((prev) =>
             prev.map((ch) => (ch.$id === sc.$id ? sc : ch))
           );
+          setActiveConversation((prev) =>
+            prev?.type === 'server-channel' && prev.channel.$id === sc.$id
+              ? { ...prev, channel: sc }
+              : prev
+          );
           return;
         }
 
@@ -758,6 +766,18 @@ export function ChatWorkspace({
       onMemberEvent: (event) => {
         const member = event.payload;
         if (!member || member.userId !== profile.uid) return;
+        const isDelete = event.events.some((ev) => ev.endsWith('.delete'));
+        if (isDelete && activeServerIdRef.current === member.serverId) {
+          setServerChannels([]);
+          setServerSettingsOpen(false);
+          setWorkspaceScope({ mode: 'home', tab: 'chats' });
+          setActiveConversation((prev) =>
+            prev?.type === 'server-channel' && prev.server.$id === member.serverId
+              ? null
+              : prev
+          );
+          setMobileShowChat(false);
+        }
         loadServers();
       },
       onStatusChange: (status) => setRealtimeStatus(status),
@@ -920,11 +940,12 @@ export function ChatWorkspace({
   };
 
   const handleDeleteServerChannel = async (channel: ServerChannelRow) => {
-    if (
-      !activeServerMembership ||
-      activeServerMembership.role !== 'owner' ||
-      deletingServerChannelId
-    ) {
+    const canManage =
+      activeServerMembership &&
+      (activeServerMembership.server.ownerId === profile.uid ||
+        activeServerMembership.role === 'owner' ||
+        activeServerMembership.role === 'admin');
+    if (!canManage || deletingServerChannelId) {
       return;
     }
     setDeletingServerChannelId(channel.$id);
@@ -1222,215 +1243,227 @@ export function ChatWorkspace({
       >
         {workspaceScope.mode === 'server' && activeServerMembership ? (
           /* SERVER PANEL */
-          <>
-            <div className="border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <h2 className="truncate font-display text-base font-bold text-slate-900 dark:text-white">
-                    {activeServerMembership.server.name}
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    {activeServerMembership.role === 'owner'
-                      ? 'Propietario del servidor'
-                      : 'Miembro del servidor'}
-                  </p>
-                </div>
+          (() => {
+            const effectiveServerRole =
+              activeServerMembership.server.ownerId === profile.uid
+                ? 'owner'
+                : activeServerMembership.role || 'member';
+            const isServerManager =
+              effectiveServerRole === 'owner' || effectiveServerRole === 'admin';
+            const serverRoleLabel =
+              effectiveServerRole === 'owner'
+                ? 'Propietario del servidor'
+                : effectiveServerRole === 'admin'
+                  ? 'Administrador'
+                  : effectiveServerRole === 'moderator'
+                    ? 'Moderador'
+                    : 'Miembro';
+            const activeInviteCode = getServerInviteCode(
+              activeServerMembership.server
+            );
 
-                {activeServerMembership.role === 'owner' ||
-                activeServerMembership.server.ownerId === profile.uid ? (
-                  <button
-                    type="button"
-                    onClick={() => setServerSettingsOpen(true)}
-                    title="Ajustes del servidor"
-                    aria-label="Ajustes del servidor"
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
-                  >
-                    <Settings2 className="h-3.5 w-3.5" />
-                    <span>Ajustes</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => handleLeaveServer(activeServerMembership)}
-                    disabled={
-                      leavingServerId === activeServerMembership.server.$id
-                    }
-                    title="Salir del servidor"
-                    className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400 whitespace-nowrap shrink-0"
-                  >
-                    {leavingServerId === activeServerMembership.server.$id
-                      ? 'Saliendo...'
-                      : 'Salir'}
-                  </button>
-                )}
-              </div>
+            return (
+              <>
+                <div className="border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h2 className="truncate font-display text-base font-bold text-slate-900 dark:text-white">
+                        {activeServerMembership.server.name}
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        {serverRoleLabel}
+                      </p>
+                    </div>
 
-              {/* Server inviteCode + Copy button */}
-              <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-950">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <KeyRound className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Invitación:
-                  </span>
-                  <span className="truncate font-mono text-xs font-semibold tracking-wider text-slate-900 dark:text-white">
-                    {activeServerMembership.server.inviteCode}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleCopyInviteCode(
-                      activeServerMembership.server.inviteCode
-                    )
-                  }
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-                >
-                  {copiedInvite ? (
-                    <>
-                      <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                      <span>Copiado</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3 w-3" />
-                      <span>Copiar</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isServerManager ? (
+                        <button
+                          type="button"
+                          onClick={() => setServerSettingsOpen(true)}
+                          title="Ajustes del servidor"
+                          aria-label="Ajustes del servidor"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
+                        >
+                          <Settings2 className="h-3.5 w-3.5" />
+                          <span>Ajustes</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setServerSettingsOpen(true)}
+                          title="Ver miembros e invitación"
+                          aria-label="Ver miembros e invitación"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
+                        >
+                          <Users className="h-3.5 w-3.5" />
+                          <span>Miembros</span>
+                        </button>
+                      )}
 
-            <div className="nexo-scroll flex-1 overflow-y-auto px-2.5 py-3">
-              <ErrorBanner
-                error={serverChannelsError}
-                onRetry={() =>
-                  loadChannelsForServer(activeServerMembership.server)
-                }
-                onDismiss={() => setServerChannelsError(null)}
-                className="mx-1 mb-3"
-              />
-
-              <div className="flex items-center justify-between px-2 pb-2">
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Canales de texto ({serverChannels.length})
-                </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      loadChannelsForServer(activeServerMembership.server)
-                    }
-                    disabled={serverChannelsLoading}
-                    aria-label="Actualizar canales del servidor"
-                    className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${
-                        serverChannelsLoading ? 'animate-spin' : ''
-                      }`}
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCreatingServerChannel(true)}
-                    title="Crear canal dentro del servidor"
-                    aria-label="Crear canal dentro del servidor"
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50"
-                  >
-                    <Plus className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-
-              {serverChannelsLoading && serverChannels.length === 0 ? (
-                <div className="space-y-1.5 px-2">
-                  {[0, 1].map((i) => (
-                    <div
-                      key={i}
-                      className="h-9 rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse"
-                    />
-                  ))}
-                </div>
-              ) : serverChannels.length === 0 ? (
-                <div className="mx-1 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-center dark:border-slate-800 dark:bg-slate-950">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Este servidor aún no tiene canales.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setCreatingServerChannel(true)}
-                    className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Crear canal</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-0.5">
-                  {serverChannels.map((ch) => {
-                    const isActive =
-                      activeConversation?.type === 'server-channel' &&
-                      activeConversation.channel.$id === ch.$id;
-                    const canDelete =
-                      activeServerMembership.role === 'owner' &&
-                      serverChannels.length > 1;
-
-                    return (
-                      <div
-                        key={ch.$id}
-                        className={`group flex items-center gap-1 rounded-lg pr-1 transition-colors ${
-                          isActive
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70'
-                        }`}
-                      >
+                      {effectiveServerRole !== 'owner' && (
                         <button
                           type="button"
                           onClick={() =>
-                            handleSelectServerChannel(
-                              activeServerMembership.server,
-                              ch
-                            )
+                            handleLeaveServer(activeServerMembership)
                           }
-                          className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left text-sm font-medium"
+                          disabled={
+                            leavingServerId === activeServerMembership.server.$id
+                          }
+                          title="Salir del servidor"
+                          className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400 whitespace-nowrap shrink-0"
                         >
-                          <Hash
-                            className={`h-4 w-4 shrink-0 ${
-                              isActive
-                                ? 'text-blue-100'
-                                : 'text-slate-400 dark:text-slate-500'
-                            }`}
-                          />
-                          <span className="truncate">{ch.name}</span>
+                          {leavingServerId === activeServerMembership.server.$id
+                            ? 'Saliendo...'
+                            : 'Salir'}
                         </button>
+                      )}
+                    </div>
+                  </div>
 
-                        {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteServerChannel(ch)}
-                            disabled={deletingServerChannelId === ch.$id}
-                            title={`Borrar #${ch.name}`}
-                            aria-label={`Borrar canal ${ch.name}`}
-                            className={`shrink-0 rounded-md p-1 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 disabled:opacity-50 ${
+                  {/* Server InviteCode + Copy button */}
+                  <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-950">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <KeyRound className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Invitación:
+                      </span>
+                      <span className="truncate font-mono text-xs font-semibold tracking-wider text-slate-900 dark:text-white">
+                        {activeInviteCode}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyInviteCode(activeInviteCode)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                    >
+                      {copiedInvite ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                          <span>Copiado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Copiar</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="nexo-scroll flex-1 overflow-y-auto px-2.5 py-3">
+                  <ErrorBanner
+                    error={serverChannelsError}
+                    onRetry={() =>
+                      loadChannelsForServer(activeServerMembership.server)
+                    }
+                    onDismiss={() => setServerChannelsError(null)}
+                    className="mx-1 mb-3"
+                  />
+
+                  {serverChannelsLoading && serverChannels.length === 0 ? (
+                    <div className="space-y-1.5 px-2">
+                      {[0, 1].map((i) => (
+                        <div
+                          key={i}
+                          className="h-9 rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse"
+                        />
+                      ))}
+                    </div>
+                  ) : serverChannels.length === 0 ? (
+                    <div className="mx-1 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-center dark:border-slate-800 dark:bg-slate-950">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Este servidor aún no tiene canales.
+                      </p>
+                      {isServerManager && (
+                        <button
+                          type="button"
+                          onClick={() => setCreatingServerChannel(true)}
+                          className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Crear canal</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-0.5">
+                      {serverChannels.map((ch) => {
+                        const isActive =
+                          activeConversation?.type === 'server-channel' &&
+                          activeConversation.channel.$id === ch.$id;
+                        const canDelete =
+                          isServerManager && serverChannels.length > 1;
+                        const isAnnouncements = ch.type === 'announcements';
+
+                        return (
+                          <div
+                            key={ch.$id}
+                            className={`group flex items-center gap-1 rounded-lg pr-1 transition-colors ${
                               isActive
-                                ? 'text-blue-100 hover:bg-blue-500 hover:text-white'
-                                : 'text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50 dark:hover:text-red-400'
+                                ? 'bg-blue-600 text-white'
+                                : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70'
                             }`}
                           >
-                            {deletingServerChannelId === ch.$id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Trash2 className="h-3.5 w-3.5" />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSelectServerChannel(
+                                  activeServerMembership.server,
+                                  ch
+                                )
+                              }
+                              className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left text-sm font-medium"
+                            >
+                              {isAnnouncements ? (
+                                <Megaphone
+                                  className={`h-4 w-4 shrink-0 ${
+                                    isActive
+                                      ? 'text-blue-100'
+                                      : 'text-slate-400 dark:text-slate-500'
+                                  }`}
+                                />
+                              ) : (
+                                <Hash
+                                  className={`h-4 w-4 shrink-0 ${
+                                    isActive
+                                      ? 'text-blue-100'
+                                      : 'text-slate-400 dark:text-slate-500'
+                                  }`}
+                                />
+                              )}
+                              <span className="truncate">{ch.name}</span>
+                            </button>
+
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteServerChannel(ch)}
+                                disabled={deletingServerChannelId === ch.$id}
+                                title={`Borrar #${ch.name}`}
+                                aria-label={`Borrar canal ${ch.name}`}
+                                className={`shrink-0 rounded-md p-1 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 disabled:opacity-50 ${
+                                  isActive
+                                    ? 'text-blue-100 hover:bg-blue-500 hover:text-white'
+                                    : 'text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50 dark:hover:text-red-400'
+                                }`}
+                              >
+                                {deletingServerChannelId === ch.$id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                )}
+                              </button>
                             )}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </>
+              </>
+            );
+          })()
         ) : (
           /* HOME SIDEBAR: Chats Privados (DMs) & Canales de Usuarios */
           <>
@@ -2023,7 +2056,11 @@ export function ChatWorkspace({
                 {activeConversation.type === 'server-channel' ? (
                   <div className="flex min-w-0 items-center gap-3">
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-                      <Hash className="h-4 w-4" />
+                      {activeConversation.channel.type === 'announcements' ? (
+                        <Megaphone className="h-4 w-4" />
+                      ) : (
+                        <Hash className="h-4 w-4" />
+                      )}
                     </div>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-baseline gap-2">
@@ -2031,7 +2068,10 @@ export function ChatWorkspace({
                           {activeConversation.channel.name}
                         </h1>
                         <span className="text-xs text-slate-500 dark:text-slate-400">
-                          {activeConversation.server.name} · Canal de servidor
+                          {activeConversation.server.name} ·{' '}
+                          {activeConversation.channel.type === 'announcements'
+                            ? 'Anuncios'
+                            : 'Canal de servidor'}
                         </span>
                       </div>
                     </div>
@@ -2519,10 +2559,13 @@ export function ChatWorkspace({
       )}
 
       {serverSettingsOpen && activeServerMembership && (
-        <ServerSettingsModal
+        <ServerSettingsView
           server={activeServerMembership.server}
+          currentUserUid={profile.uid}
+          currentUserRole={activeServerMembership.role}
+          channels={serverChannels}
           onClose={() => setServerSettingsOpen(false)}
-          onUpdated={(updated) => {
+          onServerUpdated={(updated) => {
             setServers((prev) =>
               prev.map((m) =>
                 m.server.$id === updated.$id ? { ...m, server: updated } : m
@@ -2533,9 +2576,28 @@ export function ChatWorkspace({
                 ? { ...prev, server: updated }
                 : prev
             );
-            setServerSettingsOpen(false);
           }}
-          onDeleted={(deletedServerId) => {
+          onChannelsChanged={(nextChannels) => {
+            setServerChannels(nextChannels);
+            setActiveConversation((prev) => {
+              if (prev?.type !== 'server-channel') return prev;
+              if (prev.server.$id !== activeServerMembership.server.$id) {
+                return prev;
+              }
+              const updatedCurrent = nextChannels.find(
+                (ch) => ch.$id === prev.channel.$id
+              );
+              if (updatedCurrent) {
+                return { ...prev, channel: updatedCurrent };
+              }
+              if (nextChannels.length > 0) {
+                return { ...prev, channel: nextChannels[0] };
+              }
+              setMobileShowChat(false);
+              return null;
+            });
+          }}
+          onServerDeleted={(deletedServerId) => {
             setServers((prev) =>
               prev.filter((m) => m.server.$id !== deletedServerId)
             );

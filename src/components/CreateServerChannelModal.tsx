@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Hash, Loader2, X } from 'lucide-react';
+import { Hash, Loader2, Megaphone, X } from 'lucide-react';
 import { formatAppwriteError, type FormattedAppwriteError } from '../lib/appwrite';
 import { createServerChannel } from '../services/nexoService';
 import type { ServerChannelRow, ServerRow } from '../types/nexochat';
@@ -19,6 +19,9 @@ export function CreateServerChannelModal({
   onClose,
 }: CreateServerChannelModalProps) {
   const [name, setName] = useState('');
+  const [channelType, setChannelType] = useState<'text' | 'announcements'>(
+    'text'
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<FormattedAppwriteError | null>(null);
 
@@ -53,7 +56,7 @@ export function CreateServerChannelModal({
       const created = await createServerChannel({
         serverId: server.$id,
         name: previewName,
-        type: 'text',
+        type: channelType,
       });
       onCreated(created);
     } catch (err) {
@@ -74,7 +77,7 @@ export function CreateServerChannelModal({
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-              Crear canal de texto
+              Crear canal
             </h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
               Se agregará dentro de{' '}
@@ -99,13 +102,37 @@ export function CreateServerChannelModal({
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
           <div>
             <label
+              htmlFor="srv-channel-type"
+              className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
+              Tipo de canal
+            </label>
+            <select
+              id="srv-channel-type"
+              value={channelType}
+              onChange={(e) =>
+                setChannelType(e.target.value as 'text' | 'announcements')
+              }
+              className="mt-1.5 w-full appearance-none rounded-lg border border-slate-300 bg-slate-100 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+            >
+              <option value="text">Texto</option>
+              <option value="announcements">Anuncios</option>
+            </select>
+          </div>
+
+          <div>
+            <label
               htmlFor="srv-channel-name"
               className="block text-sm font-medium text-slate-700 dark:text-slate-300"
             >
               Nombre del canal
             </label>
             <div className="relative mt-1.5 flex items-center">
-              <Hash className="pointer-events-none absolute left-3 h-4 w-4 text-slate-400" />
+              {channelType === 'announcements' ? (
+                <Megaphone className="pointer-events-none absolute left-3 h-4 w-4 text-slate-400" />
+              ) : (
+                <Hash className="pointer-events-none absolute left-3 h-4 w-4 text-slate-400" />
+              )}
               <input
                 id="srv-channel-name"
                 type="text"
@@ -115,7 +142,7 @@ export function CreateServerChannelModal({
                 maxLength={48}
                 required
                 autoFocus
-                className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-9 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-blue-500"
+                className="w-full appearance-none rounded-lg border border-slate-300 bg-slate-100 py-2.5 pl-9 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
               />
             </div>
             <p
@@ -128,7 +155,9 @@ export function CreateServerChannelModal({
               {previewName
                 ? isDuplicate
                   ? `Ya existe #${previewName}`
-                  : `Se creará como #${previewName} (texto)`
+                  : `Se creará como #${previewName} (${
+                      channelType === 'announcements' ? 'Anuncios' : 'Texto'
+                    })`
                 : 'Los espacios se convierten automáticamente en guiones.'}
             </p>
           </div>
