@@ -1,0 +1,6 @@
+{
+  "name": "NexoChat",
+  "description": "Plataforma de mensajería en tiempo real con autenticación, perfiles @usuario y salas conectadas a Appwrite TablesDB.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

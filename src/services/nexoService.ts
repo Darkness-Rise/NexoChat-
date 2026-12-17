@@ -1,0 +1,1324 @@
+import type { Models, RealtimeResponseEvent, RealtimeSubscription } from 'appwrite';
+import {
+  account,
+  APPWRITE_CONFIG,
+  AppwriteException,
+  Channel,
+  ID,
+  isChannelsTableConfigured,
+  Query,
+  realtime,
+  tablesDB,
+} from '../lib/appwrite';
+import type {
+  ChannelRow,
+  MemberRow,
+  MessageRow,
+  RealtimeStatus,
+  ServerChannelRow,
+  ServerMembership,
+  ServerRow,
+  UserProfileRow,
+} from '../types/nexochat';
+
+// --- Username & Chat ID helpers ---
+
+export function normalizeUsername(raw: string): string {
+  return raw.trim().replace(/^@+/, '').toLowerCase();
+}
+
+export function validateUsernameFormat(raw: string): {
+  valid: boolean;
+  clean: string;
+  error?: string;
+} {
+  const clean = normalizeUsername(raw);
+  if (!clean) {
+    return { valid: false, clean, error: 'Ingresa un @usuario.' };
+  }
+  if (clean.length < 3) {
+    return { valid: false, clean, error: 'El @usuario debe tener al menos 3 caracteres.' };
+  }
+  if (clean.length > 24) {
+    return { valid: false, clean, error: 'El @usuario no puede superar los 24 caracteres.' };
+  }
+  if (!/^[a-z0-9._]+$/.test(clean)) {
+    return {
+      valid: false,
+      clean,
+      error: 'Usa solo letras minúsculas, números, puntos (.) o guiones bajos (_).',
+    };
+  }
+  if (/^[._]|[._]$/.test(clean)) {
+    return {
+      valid: false,
+      clean,
+      error: 'No puede empezar ni terminar con punto o guion bajo.',
+    };
+  }
+  if (/[._]{2,}/.test(clean)) {
+    return {
+      valid: false,
+      clean,
+      error: 'No uses puntos o guiones bajos consecutivos.',
+    };
+  }
+  return { valid: true, clean };
+}
+
+function hashCompact(seed: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0xdeadbeef;
+  for (let i = 0; i < seed.length; i++) {
+    const ch = seed.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const part2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `${part1}${part2}`;
+}
+
+export function buildDmChatId(uidA: string, uidB: string): string {
+  return `dm:${[uidA, uidB].sort().join('_')}`;
+}
+
+export function buildLegacyDmChatId(uidA: string, uidB: string): string {
+  return `dm_${hashCompact([uidA, uidB].sort().join(':'))}`;
+}
+
+export function isDmMessageBetween(
+  chatId: string,
+  uidA: string,
+  uidB: string
+): boolean {
+  return (
+    chatId === buildDmChatId(uidA, uidB) ||
+    chatId === buildLegacyDmChatId(uidA, uidB)
+  );
+}
+
+export function buildServerChannelChatId(
+  serverId: string,
+  channelId: string
+): string {
+  return `srv:${serverId}:${channelId}`;
+}
+
+export function getPrivateContactsChatId(uid: string): string {
+  return `ct_${hashCompact(`contacts:${uid}`)}`;
+}
+
+export function getPrivateInboxChatId(uid: string): string {
+  return `ib_${hashCompact(`inbox:${uid}`)}`;
+}
+
+export function getChannelChatId(channelId: string): string {
+  return `channel:${channelId}`;
+}
+
+export function generateRandomInviteCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 8; i++) {
+    code += alphabet.charAt(Math.floor(Math.random() * alphabet.length));
+  }
+  return code;
+}
+
+function isQueryIndexError(err: unknown): boolean {
+  if (!(err instanceof AppwriteException)) return false;
+  if (err.code !== 400) return false;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    msg.includes('index') ||
+    msg.includes('query') ||
+    err.type === 'general_query_invalid'
+  );
+}
+
+// --- Appwrite Account Authentication ---
+
+export async function getCurrentAccount(): Promise<Models.User<Models.Preferences> | null> {
+  try {
+    return await account.get();
+  } catch (err) {
+    if (err instanceof AppwriteException && err.code === 401) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function signInWithEmail(
+  email: string,
+  password: string
+): Promise<Models.User<Models.Preferences>> {
+  await account.createEmailPasswordSession({
+    email: email.trim(),
+    password,
+  });
+  return await account.get();
+}
+
+export async function registerWithEmail(
+  name: string,
+  email: string,
+  password: string
+): Promise<Models.User<Models.Preferences>> {
+  await account.create({
+    userId: ID.unique(),
+    email: email.trim(),
+    password,
+    name: name.trim(),
+  });
+  await account.createEmailPasswordSession({
+    email: email.trim(),
+    password,
+  });
+  return await account.get();
+}
+
+export async function signOutCurrent(): Promise<void> {
+  await account.deleteSession({ sessionId: 'current' });
+}
+
+// --- Appwrite TablesDB: @Usuarios (6b2339e0003e3025c806) ---
+
+export async function getProfileByUid(uid: string): Promise<UserProfileRow | null> {
+  try {
+    const res = await tablesDB.listRows<UserProfileRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.users,
+      queries: [Query.equal('uid', uid), Query.limit(1)],
+    });
+    return res.rows[0] ?? null;
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      const res = await tablesDB.listRows<UserProfileRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.users,
+        queries: [Query.limit(100)],
+      });
+      return res.rows.find((row) => row.uid === uid) ?? null;
+    }
+    throw err;
+  }
+}
+
+export async function checkUsernameAvailability(
+  rawUsername: string,
+  currentUid?: string
+): Promise<{ available: boolean; clean: string; conflictUid?: string }> {
+  const { valid, clean } = validateUsernameFormat(rawUsername);
+  if (!valid) {
+    return { available: false, clean };
+  }
+
+  let rows: UserProfileRow[] = [];
+  try {
+    const res = await tablesDB.listRows<UserProfileRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.users,
+      queries: [Query.equal('username', clean), Query.limit(5)],
+    });
+    rows = res.rows;
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      const res = await tablesDB.listRows<UserProfileRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.users,
+        queries: [Query.limit(100)],
+      });
+      rows = res.rows.filter(
+        (row) => normalizeUsername(row.username || '') === clean
+      );
+    } else {
+      throw err;
+    }
+  }
+
+  const conflict = rows.find((row) => row.uid !== currentUid);
+  return {
+    available: !conflict,
+    clean,
+    conflictUid: conflict?.uid,
+  };
+}
+
+export interface SaveProfileInput {
+  uid: string;
+  existingRowId?: string;
+  username: string;
+  displayName: string;
+  bio: string;
+  avatarUrl: string;
+}
+
+export async function saveUserProfile(input: SaveProfileInput): Promise<UserProfileRow> {
+  const validation = validateUsernameFormat(input.username);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'El @usuario no es válido.');
+  }
+
+  const displayName = input.displayName.trim();
+  if (displayName.length < 2) {
+    throw new Error('El nombre visible debe tener al menos 2 caracteres.');
+  }
+
+  const availability = await checkUsernameAvailability(validation.clean, input.uid);
+  if (!availability.available) {
+    throw new Error(`El usuario @${validation.clean} ya está ocupado por otra cuenta.`);
+  }
+
+  const cleanAvatar = input.avatarUrl.trim();
+  if (cleanAvatar && !/^https?:\/\/.+/i.test(cleanAvatar)) {
+    throw new Error('La URL del avatar debe empezar por http:// o https://.');
+  }
+
+  const now = new Date().toISOString();
+  const payload: Omit<UserProfileRow, keyof Models.Row> = {
+    uid: input.uid,
+    username: validation.clean,
+    displayName,
+    bio: input.bio.trim(),
+    profileCompleted: true,
+    updatedAt: now,
+    ...(cleanAvatar ? { avatarUrl: cleanAvatar } : input.existingRowId ? { avatarUrl: null } : {}),
+  };
+
+  if (input.existingRowId) {
+    return await tablesDB.updateRow<UserProfileRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.users,
+      rowId: input.existingRowId,
+      data: payload,
+    });
+  }
+
+  return await tablesDB.createRow<UserProfileRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.users,
+    rowId: ID.unique(),
+    data: payload,
+  });
+}
+
+// Privacy-safe exact @usuario lookup (never exposes a public list of all users)
+export async function findUserByExactUsername(
+  rawUsername: string
+): Promise<UserProfileRow | null> {
+  const clean = normalizeUsername(rawUsername);
+  if (!clean) return null;
+
+  try {
+    const res = await tablesDB.listRows<UserProfileRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.users,
+      queries: [Query.equal('username', clean), Query.limit(1)],
+    });
+    return res.rows[0] ?? null;
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      const res = await tablesDB.listRows<UserProfileRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.users,
+        queries: [Query.limit(100)],
+      });
+      return (
+        res.rows.find((row) => normalizeUsername(row.username || '') === clean) ??
+        null
+      );
+    }
+    throw err;
+  }
+}
+
+// --- Private Contacts & Inbox ---
+
+function readHiddenPeers(myUid: string): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(`nexochat_hidden_${myUid}`);
+    if (!raw) return new Set();
+    return new Set(JSON.parse(raw) as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeHiddenPeers(myUid: string, hidden: Set<string>): void {
+  try {
+    window.localStorage.setItem(
+      `nexochat_hidden_${myUid}`,
+      JSON.stringify(Array.from(hidden))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readCachedContacts(myUid: string): UserProfileRow[] {
+  try {
+    const raw = window.localStorage.getItem(`nexochat_contacts_${myUid}`);
+    if (!raw) return [];
+    return JSON.parse(raw) as UserProfileRow[];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedContacts(myUid: string, contacts: UserProfileRow[]): void {
+  try {
+    window.localStorage.setItem(
+      `nexochat_contacts_${myUid}`,
+      JSON.stringify(contacts)
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function loadMyPrivateContacts(myUid: string): Promise<UserProfileRow[]> {
+  const hidden = readHiddenPeers(myUid);
+  const contactsChatId = getPrivateContactsChatId(myUid);
+  const inboxChatId = getPrivateInboxChatId(myUid);
+
+  const [contactRows, inboxRows] = await Promise.all([
+    listMessagesByChat(contactsChatId),
+    listMessagesByChat(inboxChatId),
+  ]);
+
+  const peerMeta = new Map<string, { username: string; displayName: string }>();
+
+  for (const cached of readCachedContacts(myUid)) {
+    if (cached.uid && cached.uid !== myUid && !hidden.has(cached.uid)) {
+      peerMeta.set(cached.uid, {
+        username: cached.username,
+        displayName: cached.displayName || cached.username,
+      });
+    }
+  }
+
+  for (const row of [...contactRows, ...inboxRows]) {
+    if (!row.senderId || row.senderId === myUid || hidden.has(row.senderId)) continue;
+    peerMeta.set(row.senderId, {
+      username: normalizeUsername(row.senderUsername || ''),
+      displayName:
+        row.chatId === contactsChatId && row.text
+          ? row.text
+          : `@${row.senderUsername}`,
+    });
+  }
+
+  const resolved = await Promise.all(
+    Array.from(peerMeta.entries()).map(async ([peerUid, fallback]) => {
+      try {
+        const fresh = await getProfileByUid(peerUid);
+        if (fresh) return fresh;
+      } catch {
+        // Fallback to minimal stored identity
+      }
+      return {
+        $id: peerUid,
+        $sequence: '0',
+        $tableId: APPWRITE_CONFIG.tables.users,
+        $databaseId: APPWRITE_CONFIG.databaseId,
+        $createdAt: '',
+        $updatedAt: '',
+        $permissions: [],
+        uid: peerUid,
+        username: fallback.username,
+        displayName: fallback.displayName,
+        profileCompleted: true,
+        updatedAt: '',
+      } as UserProfileRow;
+    })
+  );
+
+  const sorted = resolved.sort((a, b) =>
+    (a.displayName || a.username).localeCompare(b.displayName || b.username, 'es')
+  );
+  writeCachedContacts(myUid, sorted);
+  return sorted;
+}
+
+export async function savePrivateContact(
+  myUid: string,
+  peer: UserProfileRow
+): Promise<void> {
+  const hidden = readHiddenPeers(myUid);
+  if (hidden.has(peer.uid)) {
+    hidden.delete(peer.uid);
+    writeHiddenPeers(myUid, hidden);
+  }
+
+  const cached = readCachedContacts(myUid);
+  if (!cached.some((c) => c.uid === peer.uid)) {
+    writeCachedContacts(myUid, [...cached, peer]);
+  }
+
+  const contactsChatId = getPrivateContactsChatId(myUid);
+  const existing = await listMessagesByChat(contactsChatId);
+  if (!existing.some((r) => r.senderId === peer.uid)) {
+    await tablesDB.createRow<MessageRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.messages,
+      rowId: ID.unique(),
+      data: {
+        chatId: contactsChatId,
+        senderId: peer.uid,
+        senderUsername: normalizeUsername(peer.username),
+        text: (peer.displayName || peer.username).slice(0, 100),
+        createdAt: new Date().toISOString(),
+      },
+    });
+  }
+}
+
+const notifiedInboxKeys = new Set<string>();
+
+export async function notifyPeerInbox(
+  sender: UserProfileRow,
+  peerUid: string,
+  dmChatId: string
+): Promise<void> {
+  const cacheKey = `${sender.uid}->${peerUid}`;
+  if (notifiedInboxKeys.has(cacheKey)) return;
+
+  const inboxChatId = getPrivateInboxChatId(peerUid);
+  try {
+    const existing = await listMessagesByChat(inboxChatId);
+    if (existing.some((r) => r.senderId === sender.uid)) {
+      notifiedInboxKeys.add(cacheKey);
+      return;
+    }
+
+    await tablesDB.createRow<MessageRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.messages,
+      rowId: ID.unique(),
+      data: {
+        chatId: inboxChatId,
+        senderId: sender.uid,
+        senderUsername: normalizeUsername(sender.username),
+        text: dmChatId,
+        createdAt: new Date().toISOString(),
+      },
+    });
+    notifiedInboxKeys.add(cacheKey);
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function removePrivateContact(
+  myUid: string,
+  peerUid: string
+): Promise<void> {
+  const hidden = readHiddenPeers(myUid);
+  hidden.add(peerUid);
+  writeHiddenPeers(myUid, hidden);
+
+  const cached = readCachedContacts(myUid).filter((c) => c.uid !== peerUid);
+  writeCachedContacts(myUid, cached);
+
+  const contactsChatId = getPrivateContactsChatId(myUid);
+  const inboxChatId = getPrivateInboxChatId(myUid);
+  const [contactRows, inboxRows] = await Promise.all([
+    listMessagesByChat(contactsChatId).catch(() => [] as MessageRow[]),
+    listMessagesByChat(inboxChatId).catch(() => [] as MessageRow[]),
+  ]);
+
+  const toDelete = [...contactRows, ...inboxRows].filter(
+    (r) => r.senderId === peerUid
+  );
+  await Promise.all(toDelete.map((r) => deleteMessageRow(r.$id).catch(() => {})));
+}
+
+// --- Appwrite TablesDB: Servidores, Canales_Servidor & Miembros ---
+
+async function listMemberRowsForUser(userId: string): Promise<MemberRow[]> {
+  try {
+    const res = await tablesDB.listRows<MemberRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.members,
+      queries: [Query.equal('userId', userId), Query.limit(100)],
+    });
+    return res.rows;
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      const res = await tablesDB.listRows<MemberRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.members,
+        queries: [Query.limit(100)],
+      });
+      return res.rows.filter((row) => row.userId === userId);
+    }
+    throw err;
+  }
+}
+
+async function fetchServersByIds(serverIds: string[]): Promise<Map<string, ServerRow>> {
+  const map = new Map<string, ServerRow>();
+  if (serverIds.length === 0) return map;
+
+  try {
+    const res = await tablesDB.listRows<ServerRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.servers,
+      queries: [Query.equal('$id', serverIds), Query.limit(100)],
+    });
+    for (const s of res.rows) {
+      map.set(s.$id, s);
+    }
+    return map;
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      const fetched = await Promise.all(
+        serverIds.map((id) =>
+          tablesDB
+            .getRow<ServerRow>({
+              databaseId: APPWRITE_CONFIG.databaseId,
+              tableId: APPWRITE_CONFIG.tables.servers,
+              rowId: id,
+            })
+            .catch(() => null)
+        )
+      );
+      for (const s of fetched) {
+        if (s) map.set(s.$id, s);
+      }
+      return map;
+    }
+    throw err;
+  }
+}
+
+export async function listUserServers(userId: string): Promise<ServerMembership[]> {
+  const memberRows = await listMemberRowsForUser(userId);
+  if (memberRows.length === 0) return [];
+
+  const uniqueByServer = new Map<string, MemberRow>();
+  for (const m of memberRows) {
+    if (m.serverId && !uniqueByServer.has(m.serverId)) {
+      uniqueByServer.set(m.serverId, m);
+    }
+  }
+
+  const serverIds = Array.from(uniqueByServer.keys());
+  const serversById = await fetchServersByIds(serverIds);
+
+  const memberships: ServerMembership[] = [];
+  for (const [serverId, member] of uniqueByServer.entries()) {
+    const server = serversById.get(serverId);
+    if (server) {
+      memberships.push({
+        server,
+        role: member.role || 'member',
+        memberRowId: member.$id,
+      });
+    }
+  }
+
+  return memberships.sort((a, b) =>
+    new Date(a.server.$createdAt || 0).getTime() -
+    new Date(b.server.$createdAt || 0).getTime()
+  );
+}
+
+export interface CreateServerInput {
+  name: string;
+  iconUrl?: string;
+  ownerId: string;
+}
+
+export async function createServer(input: CreateServerInput): Promise<{
+  membership: ServerMembership;
+  defaultChannel: ServerChannelRow;
+}> {
+  const cleanName = input.name.trim();
+  if (cleanName.length < 2) {
+    throw new Error('El nombre del servidor debe tener al menos 2 caracteres.');
+  }
+  if (cleanName.length > 64) {
+    throw new Error('El nombre del servidor no puede superar los 64 caracteres.');
+  }
+
+  const cleanIconUrl = (input.iconUrl || '').trim();
+  if (cleanIconUrl && !/^https?:\/\/.+/i.test(cleanIconUrl)) {
+    throw new Error('La URL del icono debe empezar por http:// o https://.');
+  }
+
+  const inviteCode = generateRandomInviteCode();
+  const serverPayload: Omit<ServerRow, keyof Models.Row> = {
+    name: cleanName,
+    ownerId: input.ownerId,
+    inviteCode,
+    ...(cleanIconUrl ? { iconUrl: cleanIconUrl } : {}),
+  };
+
+  // 1. Create row in Servidores
+  const server = await tablesDB.createRow<ServerRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.servers,
+    rowId: ID.unique(),
+    data: serverPayload,
+  });
+
+  // 2. Create row in Miembros with role = "owner"
+  const member = await tablesDB.createRow<MemberRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.members,
+    rowId: ID.unique(),
+    data: {
+      serverId: server.$id,
+      userId: input.ownerId,
+      role: 'owner',
+    },
+  });
+
+  // 3. Auto-create "general" channel of type "text" in Canales_Servidor
+  const defaultChannel = await tablesDB.createRow<ServerChannelRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.serverChannels,
+    rowId: ID.unique(),
+    data: {
+      serverId: server.$id,
+      name: 'general',
+      type: 'text',
+    },
+  });
+
+  return {
+    membership: {
+      server,
+      role: 'owner',
+      memberRowId: member.$id,
+    },
+    defaultChannel,
+  };
+}
+
+export async function joinServerByInviteCode(input: {
+  inviteCode: string;
+  userId: string;
+}): Promise<ServerMembership> {
+  const cleanCode = input.inviteCode.trim().toUpperCase();
+  if (!cleanCode) {
+    throw new Error('Ingresa un código de invitación válido.');
+  }
+
+  let matchedServer: ServerRow | null = null;
+  try {
+    const res = await tablesDB.listRows<ServerRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.servers,
+      queries: [Query.equal('inviteCode', cleanCode), Query.limit(1)],
+    });
+    matchedServer = res.rows[0] ?? null;
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      const res = await tablesDB.listRows<ServerRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.servers,
+        queries: [Query.limit(100)],
+      });
+      matchedServer =
+        res.rows.find(
+          (s) => (s.inviteCode || '').trim().toUpperCase() === cleanCode
+        ) ?? null;
+    } else {
+      throw err;
+    }
+  }
+
+  if (!matchedServer) {
+    throw new Error(`No existe ningún servidor con el código "${cleanCode}".`);
+  }
+
+  // Check existing membership
+  const myMemberships = await listMemberRowsForUser(input.userId);
+  const existing = myMemberships.find((m) => m.serverId === matchedServer!.$id);
+  if (existing) {
+    return {
+      server: matchedServer,
+      role: existing.role || 'member',
+      memberRowId: existing.$id,
+    };
+  }
+
+  const createdMember = await tablesDB.createRow<MemberRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.members,
+    rowId: ID.unique(),
+    data: {
+      serverId: matchedServer.$id,
+      userId: input.userId,
+      role: 'member',
+    },
+  });
+
+  return {
+    server: matchedServer,
+    role: createdMember.role || 'member',
+    memberRowId: createdMember.$id,
+  };
+}
+
+export async function leaveServerMembership(memberRowId: string): Promise<void> {
+  await tablesDB.deleteRow({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.members,
+    rowId: memberRowId,
+  });
+}
+
+export function normalizeInviteCode(raw: string): string {
+  return raw.trim().toUpperCase();
+}
+
+export function validateInviteCodeFormat(raw: string): {
+  valid: boolean;
+  clean: string;
+  error?: string;
+} {
+  const clean = normalizeInviteCode(raw);
+  if (!clean) {
+    return { valid: false, clean, error: 'Ingresa un código de invitación.' };
+  }
+  if (clean.length < 4) {
+    return {
+      valid: false,
+      clean,
+      error: 'El código debe tener al menos 4 caracteres.',
+    };
+  }
+  if (clean.length > 24) {
+    return {
+      valid: false,
+      clean,
+      error: 'El código no puede superar los 24 caracteres.',
+    };
+  }
+  if (!/^[A-Z0-9-]+$/.test(clean)) {
+    return {
+      valid: false,
+      clean,
+      error: 'Usa solo letras, números o guiones (-), sin espacios.',
+    };
+  }
+  return { valid: true, clean };
+}
+
+export async function checkInviteCodeAvailability(
+  rawCode: string,
+  currentServerId?: string
+): Promise<{ available: boolean; clean: string }> {
+  const validation = validateInviteCodeFormat(rawCode);
+  if (!validation.valid) {
+    return { available: false, clean: validation.clean };
+  }
+
+  let rows: ServerRow[] = [];
+  try {
+    const res = await tablesDB.listRows<ServerRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.servers,
+      queries: [Query.equal('inviteCode', validation.clean), Query.limit(5)],
+    });
+    rows = res.rows;
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      const res = await tablesDB.listRows<ServerRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.servers,
+        queries: [Query.limit(100)],
+      });
+      rows = res.rows.filter(
+        (s) => normalizeInviteCode(s.inviteCode || '') === validation.clean
+      );
+    } else {
+      throw err;
+    }
+  }
+
+  const conflict = rows.find((s) => s.$id !== currentServerId);
+  return {
+    available: !conflict,
+    clean: validation.clean,
+  };
+}
+
+export async function updateServerSettings(input: {
+  serverId: string;
+  name: string;
+  inviteCode: string;
+}): Promise<ServerRow> {
+  const cleanName = input.name.trim();
+  if (cleanName.length < 2) {
+    throw new Error('El nombre del servidor debe tener al menos 2 caracteres.');
+  }
+  if (cleanName.length > 64) {
+    throw new Error('El nombre del servidor no puede superar los 64 caracteres.');
+  }
+
+  const codeValidation = validateInviteCodeFormat(input.inviteCode);
+  if (!codeValidation.valid) {
+    throw new Error(codeValidation.error || 'El código de invitación no es válido.');
+  }
+
+  const availability = await checkInviteCodeAvailability(
+    codeValidation.clean,
+    input.serverId
+  );
+  if (!availability.available) {
+    throw new Error(
+      `El código de invitación "${codeValidation.clean}" ya está ocupado por otro servidor.`
+    );
+  }
+
+  return await tablesDB.updateRow<ServerRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.servers,
+    rowId: input.serverId,
+    data: {
+      name: cleanName,
+      inviteCode: codeValidation.clean,
+    },
+  });
+}
+
+async function listMembersByServer(serverId: string): Promise<MemberRow[]> {
+  try {
+    const res = await tablesDB.listRows<MemberRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.members,
+      queries: [Query.equal('serverId', serverId), Query.limit(100)],
+    });
+    return res.rows;
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      const res = await tablesDB.listRows<MemberRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.members,
+        queries: [Query.limit(100)],
+      });
+      return res.rows.filter((m) => m.serverId === serverId);
+    }
+    return [];
+  }
+}
+
+export async function deleteServer(serverId: string): Promise<void> {
+  // 1. Delete the server row first so permission errors fail cleanly
+  await tablesDB.deleteRow({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.servers,
+    rowId: serverId,
+  });
+
+  // 2. Best-effort cleanup of server channels & memberships
+  const [channelRows, memberRows] = await Promise.all([
+    listServerChannels(serverId).catch(() => [] as ServerChannelRow[]),
+    listMembersByServer(serverId).catch(() => [] as MemberRow[]),
+  ]);
+
+  await Promise.all([
+    ...channelRows.map((ch) => deleteServerChannel(ch.$id).catch(() => {})),
+    ...memberRows.map((m) => leaveServerMembership(m.$id).catch(() => {})),
+  ]);
+}
+
+function sortServerChannels(rows: ServerChannelRow[]): ServerChannelRow[] {
+  return [...rows].sort((a, b) => {
+    const tA = new Date(a.$createdAt || 0).getTime();
+    const tB = new Date(b.$createdAt || 0).getTime();
+    return tA - tB;
+  });
+}
+
+export async function listServerChannels(
+  serverId: string
+): Promise<ServerChannelRow[]> {
+  try {
+    const res = await tablesDB.listRows<ServerChannelRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.serverChannels,
+      queries: [
+        Query.equal('serverId', serverId),
+        Query.orderAsc('$createdAt'),
+        Query.limit(100),
+      ],
+    });
+    return sortServerChannels(res.rows);
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      try {
+        const res = await tablesDB.listRows<ServerChannelRow>({
+          databaseId: APPWRITE_CONFIG.databaseId,
+          tableId: APPWRITE_CONFIG.tables.serverChannels,
+          queries: [Query.equal('serverId', serverId), Query.limit(100)],
+        });
+        return sortServerChannels(res.rows);
+      } catch (innerErr) {
+        if (isQueryIndexError(innerErr)) {
+          const res = await tablesDB.listRows<ServerChannelRow>({
+            databaseId: APPWRITE_CONFIG.databaseId,
+            tableId: APPWRITE_CONFIG.tables.serverChannels,
+            queries: [Query.limit(100)],
+          });
+          return sortServerChannels(
+            res.rows.filter((row) => row.serverId === serverId)
+          );
+        }
+        throw innerErr;
+      }
+    }
+    throw err;
+  }
+}
+
+export async function createServerChannel(input: {
+  serverId: string;
+  name: string;
+  type?: string;
+}): Promise<ServerChannelRow> {
+  const cleanName = input.name.trim().toLowerCase().replace(/\s+/g, '-');
+  if (cleanName.length < 2) {
+    throw new Error('El nombre del canal debe tener al menos 2 caracteres.');
+  }
+  if (cleanName.length > 48) {
+    throw new Error('El nombre del canal no puede superar los 48 caracteres.');
+  }
+
+  return await tablesDB.createRow<ServerChannelRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.serverChannels,
+    rowId: ID.unique(),
+    data: {
+      serverId: input.serverId,
+      name: cleanName,
+      type: input.type || 'text',
+    },
+  });
+}
+
+export async function deleteServerChannel(channelId: string): Promise<void> {
+  await tablesDB.deleteRow({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.serverChannels,
+    rowId: channelId,
+  });
+}
+
+// --- Appwrite TablesDB: Canales (6b23fedd001ff9e21ca0) ---
+
+function assertChannelsTableConfigured(): void {
+  if (!isChannelsTableConfigured()) {
+    throw new AppwriteException(
+      'Falta configurar el Table ID de Canales. Coloca el ID real en APPWRITE_CONFIG.tables.channels.',
+      400,
+      'channels_table_id_missing'
+    );
+  }
+}
+
+function sortChannelsNewestFirst(rows: ChannelRow[]): ChannelRow[] {
+  return [...rows].sort((a, b) => {
+    const tA = new Date(a.$createdAt || 0).getTime();
+    const tB = new Date(b.$createdAt || 0).getTime();
+    return tB - tA;
+  });
+}
+
+export async function listChannels(): Promise<ChannelRow[]> {
+  assertChannelsTableConfigured();
+
+  try {
+    const res = await tablesDB.listRows<ChannelRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.channels,
+      queries: [Query.orderDesc('$createdAt'), Query.limit(100)],
+    });
+    return sortChannelsNewestFirst(res.rows);
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      const res = await tablesDB.listRows<ChannelRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.channels,
+        queries: [Query.limit(100)],
+      });
+      return sortChannelsNewestFirst(res.rows);
+    }
+    throw err;
+  }
+}
+
+export interface CreateChannelInput {
+  name: string;
+  description: string;
+  ownerId: string;
+  ownerUsername: string;
+}
+
+export async function createChannel(input: CreateChannelInput): Promise<ChannelRow> {
+  assertChannelsTableConfigured();
+
+  const cleanName = input.name.trim();
+  if (cleanName.length < 2) {
+    throw new Error('El nombre del canal debe tener al menos 2 caracteres.');
+  }
+  if (cleanName.length > 64) {
+    throw new Error('El nombre del canal no puede superar los 64 caracteres.');
+  }
+
+  const cleanDesc = input.description.trim().slice(0, 200);
+  const cleanOwnerUsername = normalizeUsername(input.ownerUsername);
+
+  return await tablesDB.createRow<ChannelRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.channels,
+    rowId: ID.unique(),
+    data: {
+      name: cleanName,
+      description: cleanDesc,
+      ownerId: input.ownerId,
+      ownerUsername: cleanOwnerUsername,
+    },
+  });
+}
+
+export async function deleteChannel(channelId: string): Promise<void> {
+  assertChannelsTableConfigured();
+
+  await tablesDB.deleteRow({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.channels,
+    rowId: channelId,
+  });
+}
+
+// --- Appwrite TablesDB: Mensajes (6b233a19002e8400a915) ---
+
+function sortMessagesChronologically(rows: MessageRow[]): MessageRow[] {
+  return [...rows].sort((a, b) => {
+    const tA = new Date(a.createdAt || a.$createdAt).getTime();
+    const tB = new Date(b.createdAt || b.$createdAt).getTime();
+    return tA - tB;
+  });
+}
+
+export async function listMessagesByChat(
+  chatId: string,
+  legacyChatId?: string
+): Promise<MessageRow[]> {
+  const targetIds = legacyChatId ? [chatId, legacyChatId] : [chatId];
+
+  try {
+    const res = await tablesDB.listRows<MessageRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.messages,
+      queries: [
+        Query.equal('chatId', targetIds.length > 1 ? targetIds : chatId),
+        Query.orderAsc('createdAt'),
+        Query.limit(100),
+      ],
+    });
+    return sortMessagesChronologically(res.rows);
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      try {
+        const res = await tablesDB.listRows<MessageRow>({
+          databaseId: APPWRITE_CONFIG.databaseId,
+          tableId: APPWRITE_CONFIG.tables.messages,
+          queries: [
+            Query.equal('chatId', targetIds.length > 1 ? targetIds : chatId),
+            Query.limit(100),
+          ],
+        });
+        return sortMessagesChronologically(res.rows);
+      } catch (innerErr) {
+        if (isQueryIndexError(innerErr)) {
+          const res = await tablesDB.listRows<MessageRow>({
+            databaseId: APPWRITE_CONFIG.databaseId,
+            tableId: APPWRITE_CONFIG.tables.messages,
+            queries: [Query.limit(100)],
+          });
+          return sortMessagesChronologically(
+            res.rows.filter((row) => targetIds.includes(row.chatId))
+          );
+        }
+        throw innerErr;
+      }
+    }
+    throw err;
+  }
+}
+
+export interface SendMessageInput {
+  chatId: string;
+  senderId: string;
+  senderUsername: string;
+  text: string;
+}
+
+export async function sendMessage(input: SendMessageInput): Promise<MessageRow> {
+  const cleanText = input.text.trim();
+  if (!cleanText) {
+    throw new Error('Escribe un mensaje antes de enviar.');
+  }
+
+  return await tablesDB.createRow<MessageRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.messages,
+    rowId: ID.unique(),
+    data: {
+      chatId: input.chatId,
+      senderId: input.senderId,
+      senderUsername: normalizeUsername(input.senderUsername),
+      text: cleanText,
+      createdAt: new Date().toISOString(),
+    },
+  });
+}
+
+export async function deleteMessageRow(rowId: string): Promise<void> {
+  await tablesDB.deleteRow({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.messages,
+    rowId,
+  });
+}
+
+// --- Appwrite Realtime (Mensajes, Canales, Servidores, Canales_Servidor, Miembros) ---
+
+const realtimeStatusListeners = new Set<(status: RealtimeStatus) => void>();
+let realtimeListenersAttached = false;
+let realtimeHasOpenedOnce = false;
+
+function ensureRealtimeLifecycleListeners(): void {
+  if (realtimeListenersAttached) return;
+  realtimeListenersAttached = true;
+
+  realtime.onOpen(() => {
+    realtimeHasOpenedOnce = true;
+    realtimeStatusListeners.forEach((cb) => cb('connected'));
+  });
+
+  realtime.onClose(() => {
+    realtimeStatusListeners.forEach((cb) =>
+      cb(realtimeHasOpenedOnce ? 'disconnected' : 'error')
+    );
+  });
+
+  realtime.onError(() => {
+    realtime.disconnect().catch(() => {});
+    realtimeStatusListeners.forEach((cb) => cb('error'));
+  });
+}
+
+type AnyRealtimeRow =
+  | MessageRow
+  | ChannelRow
+  | ServerRow
+  | ServerChannelRow
+  | MemberRow;
+
+export function subscribeToRealtime(params: {
+  onMessageEvent: (event: RealtimeResponseEvent<MessageRow>) => void;
+  onChannelEvent?: (event: RealtimeResponseEvent<ChannelRow>) => void;
+  onServerEvent?: (event: RealtimeResponseEvent<ServerRow>) => void;
+  onServerChannelEvent?: (event: RealtimeResponseEvent<ServerChannelRow>) => void;
+  onMemberEvent?: (event: RealtimeResponseEvent<MemberRow>) => void;
+  onStatusChange?: (status: RealtimeStatus) => void;
+}): () => void {
+  let subscription: RealtimeSubscription | null = null;
+  let disposed = false;
+
+  ensureRealtimeLifecycleListeners();
+
+  if (params.onStatusChange) {
+    realtimeStatusListeners.add(params.onStatusChange);
+    params.onStatusChange('connecting');
+  }
+
+  const channelsToWatch = [
+    Channel.tablesdb(APPWRITE_CONFIG.databaseId)
+      .table(APPWRITE_CONFIG.tables.messages)
+      .row(),
+    Channel.tablesdb(APPWRITE_CONFIG.databaseId)
+      .table(APPWRITE_CONFIG.tables.servers)
+      .row(),
+    Channel.tablesdb(APPWRITE_CONFIG.databaseId)
+      .table(APPWRITE_CONFIG.tables.serverChannels)
+      .row(),
+    Channel.tablesdb(APPWRITE_CONFIG.databaseId)
+      .table(APPWRITE_CONFIG.tables.members)
+      .row(),
+  ];
+
+  if (isChannelsTableConfigured()) {
+    channelsToWatch.push(
+      Channel.tablesdb(APPWRITE_CONFIG.databaseId)
+        .table(APPWRITE_CONFIG.tables.channels)
+        .row()
+    );
+  }
+
+  realtime
+    .subscribe<AnyRealtimeRow>(channelsToWatch, (event) => {
+      if (disposed) return;
+      params.onStatusChange?.('connected');
+      const payload = event.payload as AnyRealtimeRow | undefined;
+      if (!payload) return;
+
+      switch (payload.$tableId) {
+        case APPWRITE_CONFIG.tables.channels:
+          params.onChannelEvent?.(event as RealtimeResponseEvent<ChannelRow>);
+          break;
+        case APPWRITE_CONFIG.tables.servers:
+          params.onServerEvent?.(event as RealtimeResponseEvent<ServerRow>);
+          break;
+        case APPWRITE_CONFIG.tables.serverChannels:
+          params.onServerChannelEvent?.(
+            event as RealtimeResponseEvent<ServerChannelRow>
+          );
+          break;
+        case APPWRITE_CONFIG.tables.members:
+          params.onMemberEvent?.(event as RealtimeResponseEvent<MemberRow>);
+          break;
+        default:
+          params.onMessageEvent(event as RealtimeResponseEvent<MessageRow>);
+          break;
+      }
+    })
+    .then((sub) => {
+      if (disposed) {
+        sub.unsubscribe().catch(() => {});
+      } else {
+        subscription = sub;
+        params.onStatusChange?.('connected');
+      }
+    })
+    .catch(() => {
+      realtime.disconnect().catch(() => {});
+      if (!disposed) {
+        params.onStatusChange?.('error');
+      }
+    });
+
+  return () => {
+    disposed = true;
+    if (params.onStatusChange) {
+      realtimeStatusListeners.delete(params.onStatusChange);
+    }
+    if (subscription) {
+      subscription.unsubscribe().catch(() => {});
+    }
+    if (realtimeStatusListeners.size === 0) {
+      realtime.disconnect().catch(() => {});
+    }
+  };
+}
