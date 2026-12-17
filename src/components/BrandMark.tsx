@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 export function BrandMark({ className = 'h-7 w-7' }: { className?: string }) {
   return (
@@ -56,6 +56,10 @@ interface UserAvatarProps {
 
 export function UserAvatar({ name, avatarUrl, size = 'md' }: UserAvatarProps) {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarUrl]);
 
   const sizeClass =
     size === 'sm'

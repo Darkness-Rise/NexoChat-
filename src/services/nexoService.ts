@@ -12,6 +12,8 @@ import {
 } from '../lib/appwrite';
 import type {
   ChannelRow,
+  FriendshipEntry,
+  FriendshipRow,
   MemberRow,
   MessageRow,
   RealtimeStatus,
@@ -354,205 +356,215 @@ export async function findUserByExactUsername(
   }
 }
 
-// --- Private Contacts & Inbox ---
+// --- Appwrite TablesDB: Amistades (6b2438ab00259208e396) ---
 
-function readHiddenPeers(myUid: string): Set<string> {
+async function listUserFriendshipRows(myUid: string): Promise<FriendshipRow[]> {
   try {
-    const raw = window.localStorage.getItem(`nexochat_hidden_${myUid}`);
-    if (!raw) return new Set();
-    return new Set(JSON.parse(raw) as string[]);
-  } catch {
-    return new Set();
-  }
-}
+    const [sentRes, receivedRes] = await Promise.all([
+      tablesDB.listRows<FriendshipRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.friendships,
+        queries: [Query.equal('senderId', myUid), Query.limit(100)],
+      }),
+      tablesDB.listRows<FriendshipRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.friendships,
+        queries: [Query.equal('receiverId', myUid), Query.limit(100)],
+      }),
+    ]);
 
-function writeHiddenPeers(myUid: string, hidden: Set<string>): void {
-  try {
-    window.localStorage.setItem(
-      `nexochat_hidden_${myUid}`,
-      JSON.stringify(Array.from(hidden))
-    );
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
-function readCachedContacts(myUid: string): UserProfileRow[] {
-  try {
-    const raw = window.localStorage.getItem(`nexochat_contacts_${myUid}`);
-    if (!raw) return [];
-    return JSON.parse(raw) as UserProfileRow[];
-  } catch {
-    return [];
-  }
-}
-
-function writeCachedContacts(myUid: string, contacts: UserProfileRow[]): void {
-  try {
-    window.localStorage.setItem(
-      `nexochat_contacts_${myUid}`,
-      JSON.stringify(contacts)
-    );
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
-export async function loadMyPrivateContacts(myUid: string): Promise<UserProfileRow[]> {
-  const hidden = readHiddenPeers(myUid);
-  const contactsChatId = getPrivateContactsChatId(myUid);
-  const inboxChatId = getPrivateInboxChatId(myUid);
-
-  const [contactRows, inboxRows] = await Promise.all([
-    listMessagesByChat(contactsChatId),
-    listMessagesByChat(inboxChatId),
-  ]);
-
-  const peerMeta = new Map<string, { username: string; displayName: string }>();
-
-  for (const cached of readCachedContacts(myUid)) {
-    if (cached.uid && cached.uid !== myUid && !hidden.has(cached.uid)) {
-      peerMeta.set(cached.uid, {
-        username: cached.username,
-        displayName: cached.displayName || cached.username,
+    const byId = new Map<string, FriendshipRow>();
+    for (const row of [...sentRes.rows, ...receivedRes.rows]) {
+      byId.set(row.$id, row);
+    }
+    return Array.from(byId.values());
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      const res = await tablesDB.listRows<FriendshipRow>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.friendships,
+        queries: [Query.limit(100)],
       });
+      return res.rows.filter(
+        (row) => row.senderId === myUid || row.receiverId === myUid
+      );
     }
-  }
-
-  for (const row of [...contactRows, ...inboxRows]) {
-    if (!row.senderId || row.senderId === myUid || hidden.has(row.senderId)) continue;
-    peerMeta.set(row.senderId, {
-      username: normalizeUsername(row.senderUsername || ''),
-      displayName:
-        row.chatId === contactsChatId && row.text
-          ? row.text
-          : `@${row.senderUsername}`,
-    });
-  }
-
-  const resolved = await Promise.all(
-    Array.from(peerMeta.entries()).map(async ([peerUid, fallback]) => {
-      try {
-        const fresh = await getProfileByUid(peerUid);
-        if (fresh) return fresh;
-      } catch {
-        // Fallback to minimal stored identity
-      }
-      return {
-        $id: peerUid,
-        $sequence: '0',
-        $tableId: APPWRITE_CONFIG.tables.users,
-        $databaseId: APPWRITE_CONFIG.databaseId,
-        $createdAt: '',
-        $updatedAt: '',
-        $permissions: [],
-        uid: peerUid,
-        username: fallback.username,
-        displayName: fallback.displayName,
-        profileCompleted: true,
-        updatedAt: '',
-      } as UserProfileRow;
-    })
-  );
-
-  const sorted = resolved.sort((a, b) =>
-    (a.displayName || a.username).localeCompare(b.displayName || b.username, 'es')
-  );
-  writeCachedContacts(myUid, sorted);
-  return sorted;
-}
-
-export async function savePrivateContact(
-  myUid: string,
-  peer: UserProfileRow
-): Promise<void> {
-  const hidden = readHiddenPeers(myUid);
-  if (hidden.has(peer.uid)) {
-    hidden.delete(peer.uid);
-    writeHiddenPeers(myUid, hidden);
-  }
-
-  const cached = readCachedContacts(myUid);
-  if (!cached.some((c) => c.uid === peer.uid)) {
-    writeCachedContacts(myUid, [...cached, peer]);
-  }
-
-  const contactsChatId = getPrivateContactsChatId(myUid);
-  const existing = await listMessagesByChat(contactsChatId);
-  if (!existing.some((r) => r.senderId === peer.uid)) {
-    await tablesDB.createRow<MessageRow>({
-      databaseId: APPWRITE_CONFIG.databaseId,
-      tableId: APPWRITE_CONFIG.tables.messages,
-      rowId: ID.unique(),
-      data: {
-        chatId: contactsChatId,
-        senderId: peer.uid,
-        senderUsername: normalizeUsername(peer.username),
-        text: (peer.displayName || peer.username).slice(0, 100),
-        createdAt: new Date().toISOString(),
-      },
-    });
+    throw err;
   }
 }
 
-const notifiedInboxKeys = new Set<string>();
+async function fetchProfilesMapByUids(
+  uids: string[]
+): Promise<Map<string, UserProfileRow>> {
+  const map = new Map<string, UserProfileRow>();
+  const uniqueUids = Array.from(new Set(uids.filter(Boolean)));
+  if (uniqueUids.length === 0) return map;
 
-export async function notifyPeerInbox(
-  sender: UserProfileRow,
-  peerUid: string,
-  dmChatId: string
-): Promise<void> {
-  const cacheKey = `${sender.uid}->${peerUid}`;
-  if (notifiedInboxKeys.has(cacheKey)) return;
-
-  const inboxChatId = getPrivateInboxChatId(peerUid);
   try {
-    const existing = await listMessagesByChat(inboxChatId);
-    if (existing.some((r) => r.senderId === sender.uid)) {
-      notifiedInboxKeys.add(cacheKey);
-      return;
-    }
-
-    await tablesDB.createRow<MessageRow>({
+    const res = await tablesDB.listRows<UserProfileRow>({
       databaseId: APPWRITE_CONFIG.databaseId,
-      tableId: APPWRITE_CONFIG.tables.messages,
-      rowId: ID.unique(),
-      data: {
-        chatId: inboxChatId,
-        senderId: sender.uid,
-        senderUsername: normalizeUsername(sender.username),
-        text: dmChatId,
-        createdAt: new Date().toISOString(),
-      },
+      tableId: APPWRITE_CONFIG.tables.users,
+      queries: [Query.equal('uid', uniqueUids), Query.limit(100)],
     });
-    notifiedInboxKeys.add(cacheKey);
+    for (const p of res.rows) {
+      map.set(p.uid, p);
+    }
   } catch {
-    // Non-fatal
+    const fetched = await Promise.all(
+      uniqueUids.map((uid) => getProfileByUid(uid).catch(() => null))
+    );
+    for (const p of fetched) {
+      if (p) map.set(p.uid, p);
+    }
   }
+
+  return map;
 }
 
-export async function removePrivateContact(
-  myUid: string,
-  peerUid: string
-): Promise<void> {
-  const hidden = readHiddenPeers(myUid);
-  hidden.add(peerUid);
-  writeHiddenPeers(myUid, hidden);
+function buildFallbackPeerProfile(peerUid: string): UserProfileRow {
+  return {
+    $id: peerUid,
+    $sequence: '0',
+    $tableId: APPWRITE_CONFIG.tables.users,
+    $databaseId: APPWRITE_CONFIG.databaseId,
+    $createdAt: '',
+    $updatedAt: '',
+    $permissions: [],
+    uid: peerUid,
+    username: 'usuario',
+    displayName: 'Usuario de NexoChat',
+    profileCompleted: true,
+    updatedAt: '',
+  };
+}
 
-  const cached = readCachedContacts(myUid).filter((c) => c.uid !== peerUid);
-  writeCachedContacts(myUid, cached);
+export async function listUserFriendshipsWithProfiles(
+  myUid: string
+): Promise<FriendshipEntry[]> {
+  const rows = await listUserFriendshipRows(myUid);
+  if (rows.length === 0) return [];
 
-  const contactsChatId = getPrivateContactsChatId(myUid);
-  const inboxChatId = getPrivateInboxChatId(myUid);
-  const [contactRows, inboxRows] = await Promise.all([
-    listMessagesByChat(contactsChatId).catch(() => [] as MessageRow[]),
-    listMessagesByChat(inboxChatId).catch(() => [] as MessageRow[]),
-  ]);
+  const peerUids = rows
+    .map((r) => (r.senderId === myUid ? r.receiverId : r.senderId))
+    .filter((uid) => Boolean(uid) && uid !== myUid);
 
-  const toDelete = [...contactRows, ...inboxRows].filter(
-    (r) => r.senderId === peerUid
+  const profileMap = await fetchProfilesMapByUids(peerUids);
+
+  const entries: FriendshipEntry[] = [];
+  for (const row of rows) {
+    const isOutgoing = row.senderId === myUid;
+    const peerUid = isOutgoing ? row.receiverId : row.senderId;
+    if (!peerUid || peerUid === myUid) continue;
+
+    entries.push({
+      friendship: row,
+      peer: profileMap.get(peerUid) ?? buildFallbackPeerProfile(peerUid),
+      direction: isOutgoing ? 'outgoing' : 'incoming',
+    });
+  }
+
+  return entries.sort((a, b) =>
+    (a.peer.displayName || a.peer.username).localeCompare(
+      b.peer.displayName || b.peer.username,
+      'es'
+    )
   );
-  await Promise.all(toDelete.map((r) => deleteMessageRow(r.$id).catch(() => {})));
+}
+
+export async function findExistingFriendshipBetween(
+  uidA: string,
+  uidB: string
+): Promise<FriendshipRow | null> {
+  const rows = await listUserFriendshipRows(uidA);
+  const matches = rows.filter(
+    (r) =>
+      (r.senderId === uidA && r.receiverId === uidB) ||
+      (r.senderId === uidB && r.receiverId === uidA)
+  );
+  if (matches.length === 0) return null;
+
+  return (
+    matches.find((r) => r.status === 'accepted') ??
+    matches.find((r) => r.status === 'pending') ??
+    matches[0]
+  );
+}
+
+export async function sendFriendRequest(
+  senderUid: string,
+  receiverProfile: UserProfileRow
+): Promise<FriendshipEntry> {
+  if (!receiverProfile.uid || receiverProfile.uid === senderUid) {
+    throw new Error('No puedes enviarte una solicitud de amistad a ti mismo.');
+  }
+
+  const existing = await findExistingFriendshipBetween(
+    senderUid,
+    receiverProfile.uid
+  );
+
+  if (existing) {
+    if (existing.status === 'accepted') {
+      throw new Error(
+        `@${receiverProfile.username} ya está en tu lista de amigos.`
+      );
+    }
+    if (existing.status === 'pending') {
+      if (existing.senderId === senderUid) {
+        throw new Error(
+          `Ya enviaste una solicitud de amistad a @${receiverProfile.username}. Espera a que la acepte.`
+        );
+      }
+      throw new Error(
+        `@${receiverProfile.username} ya te envió una solicitud. Acéptala en la pestaña Pendientes.`
+      );
+    }
+    if (existing.status === 'blocked') {
+      throw new Error(
+        `No es posible enviar una solicitud de amistad a @${receiverProfile.username}.`
+      );
+    }
+  }
+
+  const created = await tablesDB.createRow<FriendshipRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.friendships,
+    rowId: ID.unique(),
+    data: {
+      senderId: senderUid,
+      receiverId: receiverProfile.uid,
+      status: 'pending',
+    },
+  });
+
+  return {
+    friendship: created,
+    peer: receiverProfile,
+    direction: 'outgoing',
+  };
+}
+
+export async function acceptFriendRequest(
+  friendshipRowId: string
+): Promise<FriendshipRow> {
+  return await tablesDB.updateRow<FriendshipRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.friendships,
+    rowId: friendshipRowId,
+    data: {
+      status: 'accepted',
+    },
+  });
+}
+
+export async function deleteFriendshipRow(
+  friendshipRowId: string
+): Promise<void> {
+  await tablesDB.deleteRow({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.friendships,
+    rowId: friendshipRowId,
+  });
 }
 
 // --- Appwrite TablesDB: Servidores, Canales_Servidor & Miembros ---
@@ -1349,6 +1361,31 @@ export async function sendMessage(input: SendMessageInput): Promise<MessageRow> 
   });
 }
 
+export async function sendDirectMessage(
+  input: SendMessageInput & { receiverId: string }
+): Promise<MessageRow> {
+  const relation = await findExistingFriendshipBetween(
+    input.senderId,
+    input.receiverId
+  );
+
+  if (!relation) {
+    throw new Error(
+      'Solo puedes enviar mensajes privados a usuarios que hayas agregado y aceptado como amigos.'
+    );
+  }
+  if (relation.status === 'pending') {
+    throw new Error(
+      'Debes esperar a que acepte la solicitud de amistad antes de chatear.'
+    );
+  }
+  if (relation.status !== 'accepted') {
+    throw new Error('No puedes enviar mensajes privados a este usuario.');
+  }
+
+  return await sendMessage(input);
+}
+
 export async function deleteMessageRow(rowId: string): Promise<void> {
   await tablesDB.deleteRow({
     databaseId: APPWRITE_CONFIG.databaseId,
@@ -1389,7 +1426,8 @@ type AnyRealtimeRow =
   | ChannelRow
   | ServerRow
   | ServerChannelRow
-  | MemberRow;
+  | MemberRow
+  | FriendshipRow;
 
 export function subscribeToRealtime(params: {
   onMessageEvent: (event: RealtimeResponseEvent<MessageRow>) => void;
@@ -1397,6 +1435,7 @@ export function subscribeToRealtime(params: {
   onServerEvent?: (event: RealtimeResponseEvent<ServerRow>) => void;
   onServerChannelEvent?: (event: RealtimeResponseEvent<ServerChannelRow>) => void;
   onMemberEvent?: (event: RealtimeResponseEvent<MemberRow>) => void;
+  onFriendshipEvent?: (event: RealtimeResponseEvent<FriendshipRow>) => void;
   onStatusChange?: (status: RealtimeStatus) => void;
 }): () => void {
   let subscription: RealtimeSubscription | null = null;
@@ -1421,6 +1460,9 @@ export function subscribeToRealtime(params: {
       .row(),
     Channel.tablesdb(APPWRITE_CONFIG.databaseId)
       .table(APPWRITE_CONFIG.tables.members)
+      .row(),
+    Channel.tablesdb(APPWRITE_CONFIG.databaseId)
+      .table(APPWRITE_CONFIG.tables.friendships)
       .row(),
   ];
 
@@ -1453,6 +1495,11 @@ export function subscribeToRealtime(params: {
           break;
         case APPWRITE_CONFIG.tables.members:
           params.onMemberEvent?.(event as RealtimeResponseEvent<MemberRow>);
+          break;
+        case APPWRITE_CONFIG.tables.friendships:
+          params.onFriendshipEvent?.(
+            event as RealtimeResponseEvent<FriendshipRow>
+          );
           break;
         default:
           params.onMessageEvent(event as RealtimeResponseEvent<MessageRow>);

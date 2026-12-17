@@ -9,9 +9,12 @@ import {
 } from 'react';
 import type { Models } from 'appwrite';
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
   CheckCheck,
+  CheckCircle2,
+  Clock,
   Copy,
   Globe,
   Hash,
@@ -30,39 +33,45 @@ import {
   Smile,
   Sun,
   Trash2,
+  UserCheck,
   UserMinus,
   UserPlus,
   Users,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { formatAppwriteError, type FormattedAppwriteError } from '../lib/appwrite';
 import {
+  acceptFriendRequest,
   buildDmChatId,
   buildLegacyDmChatId,
   buildServerChannelChatId,
   deleteChannel,
+  deleteFriendshipRow,
   deleteMessageRow,
   deleteServerChannel,
+  findUserByExactUsername,
   getChannelChatId,
-  getPrivateInboxChatId,
-  getProfileByUid,
   getServerInviteCode,
   isDmMessageBetween,
   leaveServerMembership,
   listChannels,
   listMessagesByChat,
   listServerChannels,
+  listUserFriendshipsWithProfiles,
   listUserServers,
-  loadMyPrivateContacts,
-  notifyPeerInbox,
-  removePrivateContact,
+  normalizeUsername,
+  sendDirectMessage,
+  sendFriendRequest,
   sendMessage,
   subscribeToRealtime,
+  validateUsernameFormat,
 } from '../services/nexoService';
 import type {
   ActiveConversation,
   ChannelRow,
+  FriendshipEntry,
   MessageRow,
   RealtimeStatus,
   ServerChannelRow,
@@ -75,7 +84,7 @@ import { BrandMark, UserAvatar } from './BrandMark';
 import { CreateChannelModal } from './CreateChannelModal';
 import { CreateServerChannelModal } from './CreateServerChannelModal';
 import { ErrorBanner } from './ErrorBanner';
-import { ProfileSetupView } from './ProfileSetupView';
+import { ProfileSettingsView } from './ProfileSettingsView';
 import { ServerModal } from './ServerModal';
 import { ServerSettingsView } from './ServerSettingsView';
 
@@ -89,6 +98,7 @@ interface ChatWorkspaceProps {
 }
 
 type HomeTab = 'chats' | 'channels';
+type FriendsTab = 'all' | 'pending' | 'add';
 type WorkspaceScope =
   | { mode: 'home'; tab: HomeTab }
   | { mode: 'server'; serverId: string };
@@ -214,17 +224,29 @@ export function ChatWorkspace({
   const [copiedUsername, setCopiedUsername] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
 
-  // Private Contacts (no global user directory)
-  const [contacts, setContacts] = useState<UserProfileRow[]>([]);
-  const [contactsLoading, setContactsLoading] = useState(true);
-  const [contactsError, setContactsError] =
+  // Discord-style Friendships (Amistades table)
+  const [friendsTab, setFriendsTab] = useState<FriendsTab>('all');
+  const [friendships, setFriendships] = useState<FriendshipEntry[]>([]);
+  const [friendshipsLoading, setFriendshipsLoading] = useState(true);
+  const [friendshipsError, setFriendshipsError] =
+    useState<FormattedAppwriteError | null>(null);
+  const [friendshipBusyId, setFriendshipBusyId] = useState<string | null>(null);
+  const [friendsNotice, setFriendsNotice] = useState<string | null>(null);
+
+  // Inline "Añadir amigo" tab state
+  const [addFriendInput, setAddFriendInput] = useState('');
+  const [addFriendSearching, setAddFriendSearching] = useState(false);
+  const [addFriendSending, setAddFriendSending] = useState(false);
+  const [addFriendFound, setAddFriendFound] = useState<UserProfileRow | null>(
+    null
+  );
+  const [addFriendInfo, setAddFriendInfo] = useState<string | null>(null);
+  const [addFriendSuccess, setAddFriendSuccess] = useState<string | null>(null);
+  const [addFriendError, setAddFriendError] =
     useState<FormattedAppwriteError | null>(null);
 
-  // Real-time Unread DM tracking (uid -> count & fallback profile)
+  // Real-time Unread DM tracking (uid -> count)
   const [unreadByUid, setUnreadByUid] = useState<Record<string, number>>({});
-  const [unreadProfiles, setUnreadProfiles] = useState<
-    Record<string, UserProfileRow>
-  >({});
 
   // Public User Channels (Canales table)
   const [channels, setChannels] = useState<ChannelRow[]>([]);
@@ -298,65 +320,69 @@ export function ChatWorkspace({
   const activeLegacyDmIdRef = useRef<string | undefined>(activeLegacyDmId);
   activeLegacyDmIdRef.current = activeLegacyDmId;
 
-  const myInboxChatId = useMemo(
-    () => getPrivateInboxChatId(profile.uid),
-    [profile.uid]
-  );
-
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const seenRealtimeMsgIdsRef = useRef<Set<string>>(new Set());
   const sessionBootIsoRef = useRef<string>(new Date().toISOString());
 
+  const acceptedFriendships = useMemo(
+    () => friendships.filter((f) => f.friendship.status === 'accepted'),
+    [friendships]
+  );
+
+  const incomingPending = useMemo(
+    () =>
+      friendships.filter(
+        (f) => f.friendship.status === 'pending' && f.direction === 'incoming'
+      ),
+    [friendships]
+  );
+
+  const outgoingPending = useMemo(
+    () =>
+      friendships.filter(
+        (f) => f.friendship.status === 'pending' && f.direction === 'outgoing'
+      ),
+    [friendships]
+  );
+
+  const acceptedFriendUids = useMemo(
+    () => new Set(acceptedFriendships.map((f) => f.peer.uid)),
+    [acceptedFriendships]
+  );
+
+  const acceptedFriendUidsRef = useRef(acceptedFriendUids);
+  acceptedFriendUidsRef.current = acceptedFriendUids;
+
   const profilesByUid = useMemo(() => {
     const map = new Map<string, UserProfileRow>();
     map.set(profile.uid, profile);
-    for (const c of contacts) {
-      map.set(c.uid, c);
-    }
-    for (const [uid, p] of Object.entries(unreadProfiles)) {
-      if (!map.has(uid)) map.set(uid, p);
+    for (const f of friendships) {
+      map.set(f.peer.uid, f.peer);
     }
     return map;
-  }, [contacts, unreadProfiles, profile]);
-
-  const profilesByUidRef = useRef(profilesByUid);
-  profilesByUidRef.current = profilesByUid;
+  }, [friendships, profile]);
 
   const unreadFriendsList = useMemo(() => {
     return Object.entries(unreadByUid)
-      .filter(([, count]) => count > 0)
+      .filter(([uid, count]) => count > 0 && acceptedFriendUids.has(uid))
       .map(([uid, count]) => ({
         uid,
         count,
-        peer:
-          profilesByUid.get(uid) ??
-          ({
-            $id: uid,
-            $sequence: '0',
-            $tableId: '',
-            $databaseId: '',
-            $createdAt: '',
-            $updatedAt: '',
-            $permissions: [],
-            uid,
-            username: 'amigo',
-            displayName: 'Nuevo mensaje',
-            profileCompleted: true,
-            updatedAt: '',
-          } as UserProfileRow),
-      }));
-  }, [unreadByUid, profilesByUid]);
+        peer: profilesByUid.get(uid)!,
+      }))
+      .filter((item) => Boolean(item.peer));
+  }, [unreadByUid, acceptedFriendUids, profilesByUid]);
 
-  const filteredContacts = useMemo(() => {
+  const filteredAcceptedFriends = useMemo(() => {
     const q = searchQuery.trim().toLowerCase().replace(/^@+/, '');
-    if (!q) return contacts;
-    return contacts.filter(
-      (c) =>
-        c.username.toLowerCase().includes(q) ||
-        (c.displayName || '').toLowerCase().includes(q)
+    if (!q) return acceptedFriendships;
+    return acceptedFriendships.filter(
+      (f) =>
+        f.peer.username.toLowerCase().includes(q) ||
+        (f.peer.displayName || '').toLowerCase().includes(q)
     );
-  }, [contacts, searchQuery]);
+  }, [acceptedFriendships, searchQuery]);
 
   const filteredChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase().replace(/^[#@]+/, '');
@@ -379,18 +405,18 @@ export function ChatWorkspace({
     [filteredChannels, profile.uid]
   );
 
-  const loadContacts = useCallback(async () => {
-    setContactsLoading(true);
-    setContactsError(null);
+  const loadFriendships = useCallback(async () => {
+    setFriendshipsLoading(true);
+    setFriendshipsError(null);
     try {
-      const list = await loadMyPrivateContacts(profile.uid);
-      setContacts(list);
+      const list = await listUserFriendshipsWithProfiles(profile.uid);
+      setFriendships(list);
     } catch (err) {
-      setContactsError(
-        formatAppwriteError(err, 'No se pudieron cargar tus contactos privados')
+      setFriendshipsError(
+        formatAppwriteError(err, 'No se pudieron cargar tus amistades')
       );
     } finally {
-      setContactsLoading(false);
+      setFriendshipsLoading(false);
     }
   }, [profile.uid]);
 
@@ -499,10 +525,10 @@ export function ChatWorkspace({
   );
 
   useEffect(() => {
-    loadContacts();
+    loadFriendships();
     loadChannels();
     loadServers();
-  }, [loadContacts, loadChannels, loadServers]);
+  }, [loadFriendships, loadChannels, loadServers]);
 
   useEffect(() => {
     setSendError(null);
@@ -516,7 +542,7 @@ export function ChatWorkspace({
     }
   }, [activeChatId, activeLegacyDmId, loadMessages]);
 
-  // Clear unread counter whenever a DM becomes active
+  // Clear unread counter whenever an accepted DM becomes active
   useEffect(() => {
     if (activeConversation?.type === 'dm') {
       const peerUid = activeConversation.peer.uid;
@@ -529,82 +555,24 @@ export function ChatWorkspace({
     }
   }, [activeConversation]);
 
-  // Helper to ensure an incoming DM sender is available in contacts & unread rail
-  const ensurePeerLoaded = useCallback(
-    async (senderId: string, senderUsername: string) => {
-      if (profilesByUidRef.current.has(senderId)) return;
-
-      const fallbackProfile = {
-        $id: senderId,
-        $sequence: '0',
-        $tableId: '',
-        $databaseId: '',
-        $createdAt: '',
-        $updatedAt: '',
-        $permissions: [],
-        uid: senderId,
-        username: senderUsername || 'amigo',
-        displayName: senderUsername ? `@${senderUsername}` : 'Amigo',
-        profileCompleted: true,
-        updatedAt: '',
-      } as UserProfileRow;
-
-      setUnreadProfiles((prev) => ({
-        ...prev,
-        [senderId]: prev[senderId] ?? fallbackProfile,
-      }));
-
-      try {
-        const fresh = await getProfileByUid(senderId);
-        if (fresh) {
-          setUnreadProfiles((prev) => ({ ...prev, [senderId]: fresh }));
-          setContacts((prev) => {
-            if (prev.some((c) => c.uid === fresh.uid)) return prev;
-            return [...prev, fresh].sort((a, b) =>
-              (a.displayName || a.username).localeCompare(
-                b.displayName || b.username,
-                'es'
-              )
-            );
-          });
-        }
-      } catch {
-        // fallback already set
-      }
-    },
-    []
-  );
-
-  // Subscribe to Appwrite Realtime across Mensajes, Canales, Servidores, Canales_Servidor, Miembros
+  // Subscribe to Appwrite Realtime across Mensajes, Amistades, Canales, Servidores, Canales_Servidor, Miembros
   useEffect(() => {
     const unsubscribe = subscribeToRealtime({
-      onMessageEvent: async (event) => {
+      onMessageEvent: (event) => {
         const row = event.payload;
         if (!row) return;
 
         const isDelete = event.events.some((ev) => ev.endsWith('.delete'));
         const isUpdate = event.events.some((ev) => ev.endsWith('.update'));
 
-        // Legacy private inbox notification
-        if (
-          row.chatId === myInboxChatId &&
-          row.senderId &&
-          row.senderId !== profile.uid &&
-          !isDelete
-        ) {
-          await ensurePeerLoaded(row.senderId, row.senderUsername);
-          return;
-        }
-
-        // Real-time DM detection for unread friend badge in left rail
+        // Real-time DM detection for unread badge (strictly for accepted friends)
         const isDmForMe =
           Boolean(row.senderId) &&
           row.senderId !== profile.uid &&
+          acceptedFriendUidsRef.current.has(row.senderId) &&
           isDmMessageBetween(row.chatId, profile.uid, row.senderId);
 
         if (isDmForMe && !isDelete && !isUpdate) {
-          await ensurePeerLoaded(row.senderId, row.senderUsername);
-
           const isViewingThisDm =
             activeChatIdRef.current !== null &&
             isDmMessageBetween(
@@ -780,11 +748,17 @@ export function ChatWorkspace({
         }
         loadServers();
       },
+      onFriendshipEvent: (event) => {
+        const f = event.payload;
+        if (!f) return;
+        if (f.senderId !== profile.uid && f.receiverId !== profile.uid) return;
+        loadFriendships();
+      },
       onStatusChange: (status) => setRealtimeStatus(status),
     });
 
     return unsubscribe;
-  }, [myInboxChatId, profile.uid, ensurePeerLoaded, loadServers]);
+  }, [profile.uid, loadFriendships, loadServers]);
 
   // Silent polling fallback when WebSocket Realtime is unavailable
   useEffect(() => {
@@ -805,8 +779,8 @@ export function ChatWorkspace({
       }
 
       if (tick % 3 === 0) {
-        loadMyPrivateContacts(profile.uid)
-          .then((list) => setContacts(list))
+        listUserFriendshipsWithProfiles(profile.uid)
+          .then((list) => setFriendships(list))
           .catch(() => {});
         listChannels()
           .then((list) => setChannels(list))
@@ -819,8 +793,8 @@ export function ChatWorkspace({
             .then((list) => setServerChannels(list))
             .catch(() => {});
         }
-        // Check recent DM messages for known contacts to update unread badges even without WS
-        contacts.slice(0, 6).forEach((peer) => {
+        // Check recent DM messages for accepted friends to update unread badges even without WS
+        acceptedFriendships.slice(0, 6).forEach(({ peer }) => {
           const dmId = buildDmChatId(profile.uid, peer.uid);
           if (activeChatIdRef.current === dmId) return;
           listMessagesByChat(dmId)
@@ -847,7 +821,7 @@ export function ChatWorkspace({
     return () => {
       window.clearInterval(intervalId);
     };
-  }, [realtimeStatus, loadMessages, profile.uid, contacts]);
+  }, [realtimeStatus, loadMessages, profile.uid, acceptedFriendships]);
 
   useEffect(() => {
     if (!messagesLoading && activeChatId) {
@@ -892,6 +866,22 @@ export function ChatWorkspace({
   };
 
   const handleSelectDm = (peer: UserProfileRow) => {
+    const relation = friendships.find((f) => f.peer.uid === peer.uid);
+    if (!relation || relation.friendship.status !== 'accepted') {
+      if (relation?.friendship.status === 'pending') {
+        setFriendsNotice(
+          `Debes esperar a que @${peer.username} acepte la solicitud de amistad antes de chatear.`
+        );
+      } else {
+        setFriendsNotice(
+          `Solo puedes abrir un chat privado con usuarios aceptados en tu lista de Amigos.`
+        );
+      }
+      setWorkspaceScope({ mode: 'home', tab: 'chats' });
+      return;
+    }
+
+    setFriendsNotice(null);
     const chatId = buildDmChatId(profile.uid, peer.uid);
     setWorkspaceScope({ mode: 'home', tab: 'chats' });
     setUnreadByUid((prev) => {
@@ -995,38 +985,167 @@ export function ChatWorkspace({
     }
   };
 
-  const handleRemoveContact = async (peer: UserProfileRow) => {
-    await removePrivateContact(profile.uid, peer.uid);
-    setContacts((prev) => prev.filter((c) => c.uid !== peer.uid));
-    if (
-      activeConversation?.type === 'dm' &&
-      activeConversation.peer.uid === peer.uid
-    ) {
-      setActiveConversation(null);
-      setMobileShowChat(false);
+  const handleAcceptFriend = async (entry: FriendshipEntry) => {
+    if (friendshipBusyId) return;
+    setFriendshipBusyId(entry.friendship.$id);
+    setFriendshipsError(null);
+    setFriendsNotice(null);
+    try {
+      const updated = await acceptFriendRequest(entry.friendship.$id);
+      setFriendships((prev) =>
+        prev.map((f) =>
+          f.friendship.$id === entry.friendship.$id
+            ? { ...f, friendship: updated }
+            : f
+        )
+      );
+    } catch (err) {
+      setFriendshipsError(
+        formatAppwriteError(err, 'No se pudo aceptar la solicitud de amistad')
+      );
+    } finally {
+      setFriendshipBusyId(null);
     }
   };
+
+  const handleDeleteFriendship = async (entry: FriendshipEntry) => {
+    if (friendshipBusyId) return;
+    setFriendshipBusyId(entry.friendship.$id);
+    setFriendshipsError(null);
+    setFriendsNotice(null);
+    try {
+      await deleteFriendshipRow(entry.friendship.$id);
+      setFriendships((prev) =>
+        prev.filter((f) => f.friendship.$id !== entry.friendship.$id)
+      );
+      if (
+        activeConversation?.type === 'dm' &&
+        activeConversation.peer.uid === entry.peer.uid
+      ) {
+        setActiveConversation(null);
+        setMobileShowChat(false);
+      }
+    } catch (err) {
+      setFriendshipsError(
+        formatAppwriteError(err, 'No se pudo actualizar la amistad')
+      );
+    } finally {
+      setFriendshipBusyId(null);
+    }
+  };
+
+  const handleInlineAddFriendSearch = async (e: FormEvent) => {
+    e.preventDefault();
+    setAddFriendError(null);
+    setAddFriendInfo(null);
+    setAddFriendSuccess(null);
+    setAddFriendFound(null);
+
+    const validation = validateUsernameFormat(addFriendInput);
+    if (!validation.valid) {
+      setAddFriendInfo(validation.error || 'Ingresa un @usuario válido.');
+      return;
+    }
+
+    if (validation.clean === normalizeUsername(profile.username)) {
+      setAddFriendInfo(
+        'Ese es tu propio @usuario. Escribe el de la persona que quieres agregar.'
+      );
+      return;
+    }
+
+    setAddFriendSearching(true);
+    try {
+      const match = await findUserByExactUsername(validation.clean);
+      if (!match) {
+        setAddFriendInfo(
+          `No existe ninguna cuenta con el usuario exacto @${validation.clean}.`
+        );
+      } else {
+        setAddFriendFound(match);
+      }
+    } catch (err) {
+      setAddFriendError(
+        formatAppwriteError(err, 'No se pudo buscar el @usuario en @Usuarios')
+      );
+    } finally {
+      setAddFriendSearching(false);
+    }
+  };
+
+  const handleInlineSendFriendRequest = async () => {
+    if (!addFriendFound || addFriendSending) return;
+    setAddFriendSending(true);
+    setAddFriendError(null);
+    setAddFriendSuccess(null);
+    try {
+      const created = await sendFriendRequest(profile.uid, addFriendFound);
+      setFriendships((prev) => {
+        if (prev.some((f) => f.friendship.$id === created.friendship.$id)) {
+          return prev;
+        }
+        return [...prev, created];
+      });
+      setAddFriendSuccess(
+        `Solicitud enviada a @${addFriendFound.username}. Espera a que la acepte antes de chatear.`
+      );
+    } catch (err) {
+      setAddFriendError(
+        formatAppwriteError(err, 'No se pudo enviar la solicitud')
+      );
+    } finally {
+      setAddFriendSending(false);
+    }
+  };
+
+  const activeDmRelation = useMemo(() => {
+    if (activeConversation?.type !== 'dm') return null;
+    return (
+      friendships.find((f) => f.peer.uid === activeConversation.peer.uid) ??
+      null
+    );
+  }, [activeConversation, friendships]);
+
+  const isActiveDmAllowed =
+    activeConversation?.type !== 'dm' ||
+    activeDmRelation?.friendship.status === 'accepted';
 
   const submitMessage = async () => {
     const text = composerText.trim();
     if (!text || sending || !activeChatId || !activeConversation) return;
 
+    if (activeConversation.type === 'dm' && !isActiveDmAllowed) {
+      setSendError({
+        title: 'Chat bloqueado',
+        message:
+          activeDmRelation?.friendship.status === 'pending'
+            ? `Debes esperar a que @${activeConversation.peer.username} acepte tu solicitud antes de chatear.`
+            : 'Solo puedes enviar mensajes privados a amigos aceptados.',
+      });
+      return;
+    }
+
     setSending(true);
     setSendError(null);
     setEmojiOpen(false);
     try {
-      const created = await sendMessage({
-        chatId: activeChatId,
-        senderId: profile.uid,
-        senderUsername: profile.username,
-        text,
-      });
+      const created =
+        activeConversation.type === 'dm'
+          ? await sendDirectMessage({
+              chatId: activeChatId,
+              senderId: profile.uid,
+              senderUsername: profile.username,
+              receiverId: activeConversation.peer.uid,
+              text,
+            })
+          : await sendMessage({
+              chatId: activeChatId,
+              senderId: profile.uid,
+              senderUsername: profile.username,
+              text,
+            });
 
       seenRealtimeMsgIdsRef.current.add(created.$id);
-
-      if (activeConversation.type === 'dm') {
-        notifyPeerInbox(profile, activeConversation.peer.uid, activeChatId);
-      }
 
       setComposerText('');
       setMessages((prev) => {
@@ -1475,13 +1594,13 @@ export function ChatWorkspace({
                     {workspaceScope.mode === 'home' &&
                     workspaceScope.tab === 'channels'
                       ? 'Canales públicos'
-                      : 'Chats privados'}
+                      : 'Amigos'}
                   </h2>
                   <p className="truncate text-xs text-slate-500 dark:text-slate-400">
                     {workspaceScope.mode === 'home' &&
                     workspaceScope.tab === 'channels'
                       ? 'Salas abiertas por usuarios'
-                      : 'Amigos agregados por @usuario'}
+                      : 'Solicitudes y DMs privados'}
                   </p>
                 </div>
               </div>
@@ -1499,11 +1618,15 @@ export function ChatWorkspace({
               ) : (
                 <button
                   type="button"
-                  onClick={() => setAddingContact(true)}
+                  onClick={() => {
+                    setWorkspaceScope({ mode: 'home', tab: 'chats' });
+                    setFriendsTab('add');
+                    setFriendsNotice(null);
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
-                  <span>Agregar</span>
+                  <span>Añadir amigo</span>
                 </button>
               )}
             </div>
@@ -1537,7 +1660,7 @@ export function ChatWorkspace({
               </button>
             </div>
 
-            {/* Home Tab Switcher (DMs vs Public Channels) + Search */}
+            {/* Home Tab Switcher (Amigos vs Public Channels) + Discord Amigos Sub-Tabs */}
             <div className="space-y-2 border-b border-slate-200 px-3 py-2.5 dark:border-slate-800">
               <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800/80">
                 <button
@@ -1550,8 +1673,13 @@ export function ChatWorkspace({
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                   }`}
                 >
-                  <Lock className="h-3 w-3" />
-                  <span>Chats privados</span>
+                  <Users className="h-3.5 w-3.5" />
+                  <span>Amigos</span>
+                  {incomingPending.length > 0 && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-bold tabular-nums text-white">
+                      {incomingPending.length}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -1563,27 +1691,101 @@ export function ChatWorkspace({
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                   }`}
                 >
-                  <Globe className="h-3 w-3" />
+                  <Globe className="h-3.5 w-3.5" />
                   <span>Canales</span>
                 </button>
               </div>
 
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={
-                    workspaceScope.mode === 'home' &&
-                    workspaceScope.tab === 'channels'
-                      ? 'Buscar canales o @creador...'
-                      : 'Buscar en tus amigos...'
-                  }
-                  aria-label="Buscar"
-                  className="w-full appearance-none rounded-lg border border-slate-200 bg-slate-100 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
-                />
-              </div>
+              {workspaceScope.mode === 'home' &&
+              workspaceScope.tab === 'chats' ? (
+                <>
+                  <div
+                    role="tablist"
+                    aria-label="Sección Amigos"
+                    className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800/60"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={friendsTab === 'all'}
+                      onClick={() => {
+                        setFriendsTab('all');
+                        setFriendsNotice(null);
+                      }}
+                      className={`flex-1 rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        friendsTab === 'all'
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                      }`}
+                    >
+                      Todos ({acceptedFriendships.length})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={friendsTab === 'pending'}
+                      onClick={() => {
+                        setFriendsTab('pending');
+                        setFriendsNotice(null);
+                      }}
+                      className={`flex-1 inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        friendsTab === 'pending'
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                      }`}
+                    >
+                      <span>Pendientes</span>
+                      {incomingPending.length > 0 && (
+                        <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-bold tabular-nums text-white">
+                          {incomingPending.length}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={friendsTab === 'add'}
+                      onClick={() => {
+                        setFriendsTab('add');
+                        setFriendsNotice(null);
+                      }}
+                      className={`flex-1 rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        friendsTab === 'add'
+                          ? 'bg-blue-600 text-white'
+                          : 'text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40'
+                      }`}
+                    >
+                      Añadir
+                    </button>
+                  </div>
+
+                  {friendsTab === 'all' && (
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="search"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Buscar en tus amigos..."
+                        aria-label="Buscar en tus amigos"
+                        className="w-full appearance-none rounded-lg border border-slate-200 bg-slate-100 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+                      />
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Buscar canales o @creador..."
+                    aria-label="Buscar canales"
+                    className="w-full appearance-none rounded-lg border border-slate-200 bg-slate-100 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+                  />
+                </div>
+              )}
             </div>
 
             {/* List Body */}
@@ -1599,138 +1801,502 @@ export function ChatWorkspace({
 
               {workspaceScope.mode === 'home' &&
               workspaceScope.tab === 'chats' ? (
-                <section>
-                  <div className="flex items-center justify-between px-2 pb-2">
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      Tus amigos ({contacts.length})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={loadContacts}
-                      disabled={contactsLoading}
-                      aria-label="Actualizar contactos"
-                      className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
-                    >
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 ${
-                          contactsLoading ? 'animate-spin' : ''
-                        }`}
-                      />
-                    </button>
-                  </div>
+                <div className="space-y-4">
+                  <ErrorBanner
+                    error={friendshipsError}
+                    onRetry={loadFriendships}
+                    onDismiss={() => setFriendshipsError(null)}
+                    className="mx-1"
+                  />
 
-                  {contactsError && (
-                    <div className="mx-1 mb-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
-                      {contactsError.message}
+                  {friendsNotice && (
+                    <div className="mx-1 flex items-start gap-2 rounded-xl border border-amber-300/70 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span className="flex-1">{friendsNotice}</span>
+                      <button
+                        type="button"
+                        onClick={() => setFriendsNotice(null)}
+                        aria-label="Cerrar aviso"
+                        className="text-amber-700 hover:text-amber-900 dark:text-amber-300 dark:hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   )}
 
-                  {contactsLoading && contacts.length === 0 ? (
-                    <div className="space-y-2 px-2">
-                      {[0, 1].map((i) => (
-                        <div key={i} className="flex items-center gap-3 py-2">
-                          <div className="h-10 w-10 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
-                          <div className="flex-1 space-y-1.5">
-                            <div className="h-3.5 w-28 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
-                            <div className="h-3 w-20 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : filteredContacts.length === 0 ? (
-                    <div className="mx-1 mt-2 rounded-xl border border-slate-200 bg-slate-50 p-4 text-center dark:border-slate-800 dark:bg-slate-950">
-                      <Lock className="mx-auto h-5 w-5 text-slate-400" />
-                      <p className="mt-2 text-sm font-medium text-slate-800 dark:text-slate-200">
-                        {searchQuery.trim()
-                          ? 'Sin chats que coincidan'
-                          : 'Sin amigos agregados'}
-                      </p>
-                      <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                        {searchQuery.trim()
-                          ? 'Prueba otro nombre o @usuario.'
-                          : 'Comparte tu @usuario o agrega a alguien buscando su @usuario exacto.'}
-                      </p>
-                      {!searchQuery.trim() && (
+                  {/* TAB 1: TODOS (accepted friends only) */}
+                  {friendsTab === 'all' && (
+                    <section>
+                      <div className="flex items-center justify-between px-2 pb-2">
+                        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                          Amigos ({acceptedFriendships.length})
+                        </span>
                         <button
                           type="button"
-                          onClick={() => setAddingContact(true)}
-                          className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                          onClick={loadFriendships}
+                          disabled={friendshipsLoading}
+                          aria-label="Actualizar amigos"
+                          className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
                         >
-                          <UserPlus className="h-3.5 w-3.5" />
-                          <span>Agregar por @usuario</span>
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="space-y-0.5">
-                      {filteredContacts.map((peer) => {
-                        const dmId = buildDmChatId(profile.uid, peer.uid);
-                        const isActive =
-                          activeConversation?.type === 'dm' &&
-                          activeConversation.chatId === dmId;
-                        const unreadCount = unreadByUid[peer.uid] || 0;
-
-                        return (
-                          <button
-                            key={peer.uid}
-                            type="button"
-                            onClick={() => handleSelectDm(peer)}
-                            className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors ${
-                              isActive
-                                ? 'bg-blue-600 text-white'
-                                : 'text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/70'
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${
+                              friendshipsLoading ? 'animate-spin' : ''
                             }`}
-                          >
-                            <UserAvatar
-                              name={peer.displayName || peer.username}
-                              avatarUrl={peer.avatarUrl}
-                              size="md"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-baseline justify-between gap-2">
-                                <p className="truncate text-sm font-semibold">
-                                  {peer.displayName || peer.username}
-                                </p>
-                                {unreadCount > 0 && !isActive ? (
-                                  <span className="shrink-0 rounded-full bg-red-600 px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-white">
-                                    {unreadCount}
-                                  </span>
-                                ) : (
-                                  <span
-                                    className={`shrink-0 font-mono text-[11px] ${
-                                      isActive
-                                        ? 'text-blue-100'
-                                        : 'text-slate-400 dark:text-slate-500'
-                                    }`}
-                                  >
-                                    @{peer.username}
-                                  </span>
-                                )}
+                          />
+                        </button>
+                      </div>
+
+                      {friendshipsLoading && acceptedFriendships.length === 0 ? (
+                        <div className="space-y-2 px-2">
+                          {[0, 1].map((i) => (
+                            <div key={i} className="flex items-center gap-3 py-2">
+                              <div className="h-10 w-10 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                              <div className="flex-1 space-y-1.5">
+                                <div className="h-3.5 w-28 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                                <div className="h-3 w-20 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
                               </div>
-                              <p
-                                className={`truncate text-xs ${
+                            </div>
+                          ))}
+                        </div>
+                      ) : filteredAcceptedFriends.length === 0 ? (
+                        <div className="mx-1 mt-2 rounded-xl border border-slate-200 bg-slate-50 p-4 text-center dark:border-slate-800 dark:bg-slate-950">
+                          <Lock className="mx-auto h-5 w-5 text-slate-400" />
+                          <p className="mt-2 text-sm font-medium text-slate-800 dark:text-slate-200">
+                            {searchQuery.trim()
+                              ? 'Sin amigos que coincidan'
+                              : 'Aún no tienes amigos aceptados'}
+                          </p>
+                          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                            {searchQuery.trim()
+                              ? 'Prueba otro nombre o @usuario.'
+                              : 'Envía una solicitud desde Añadir amigo. Solo podrán chatear cuando la acepte.'}
+                          </p>
+                          {!searchQuery.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => setFriendsTab('add')}
+                              className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                            >
+                              <UserPlus className="h-3.5 w-3.5" />
+                              <span>Añadir amigo</span>
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="space-y-0.5">
+                          {filteredAcceptedFriends.map((entry) => {
+                            const { peer, friendship } = entry;
+                            const dmId = buildDmChatId(profile.uid, peer.uid);
+                            const isActive =
+                              activeConversation?.type === 'dm' &&
+                              activeConversation.chatId === dmId;
+                            const unreadCount = unreadByUid[peer.uid] || 0;
+                            const busy = friendshipBusyId === friendship.$id;
+
+                            return (
+                              <div
+                                key={friendship.$id}
+                                className={`group flex items-center gap-1 rounded-xl pr-1.5 transition-colors ${
                                   isActive
-                                    ? 'text-blue-100'
-                                    : unreadCount > 0
-                                      ? 'font-medium text-slate-900 dark:text-white'
-                                      : 'text-slate-500 dark:text-slate-400'
+                                    ? 'bg-blue-600 text-white'
+                                    : 'text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/70'
                                 }`}
                               >
-                                {unreadCount > 0
-                                  ? `${unreadCount} ${
-                                      unreadCount === 1
-                                        ? 'mensaje nuevo'
-                                        : 'mensajes nuevos'
-                                    }`
-                                  : peer.bio?.trim() || 'Chat privado'}
-                              </p>
-                            </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectDm(peer)}
+                                  className="flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5 text-left"
+                                >
+                                  <UserAvatar
+                                    name={peer.displayName || peer.username}
+                                    avatarUrl={peer.avatarUrl}
+                                    size="md"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-baseline justify-between gap-2">
+                                      <p className="truncate text-sm font-semibold">
+                                        {peer.displayName || peer.username}
+                                      </p>
+                                      {unreadCount > 0 && !isActive ? (
+                                        <span className="shrink-0 rounded-full bg-red-600 px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-white">
+                                          {unreadCount}
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className={`shrink-0 font-mono text-[11px] ${
+                                            isActive
+                                              ? 'text-blue-100'
+                                              : 'text-slate-400 dark:text-slate-500'
+                                          }`}
+                                        >
+                                          @{peer.username}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p
+                                      className={`truncate text-xs ${
+                                        isActive
+                                          ? 'text-blue-100'
+                                          : unreadCount > 0
+                                            ? 'font-medium text-slate-900 dark:text-white'
+                                            : 'text-slate-500 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {unreadCount > 0
+                                        ? `${unreadCount} ${
+                                            unreadCount === 1
+                                              ? 'mensaje nuevo'
+                                              : 'mensajes nuevos'
+                                          }`
+                                        : peer.bio?.trim() || 'Chat privado'}
+                                    </p>
+                                  </div>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteFriendship(entry)}
+                                  disabled={busy}
+                                  title={`Eliminar a @${peer.username} de amigos`}
+                                  aria-label={`Eliminar amigo ${peer.username}`}
+                                  className={`shrink-0 rounded-lg p-1.5 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 disabled:opacity-50 ${
+                                    isActive
+                                      ? 'text-blue-100 hover:bg-blue-500 hover:text-white'
+                                      : 'text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400'
+                                  }`}
+                                >
+                                  {busy ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <UserMinus className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {/* TAB 2: PENDIENTES (Solicitudes recibidas & Solicitudes enviadas) */}
+                  {friendsTab === 'pending' && (
+                    <div className="space-y-5">
+                      {/* Solicitudes recibidas */}
+                      <section>
+                        <div className="flex items-center justify-between px-2 pb-2">
+                          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                            Solicitudes recibidas ({incomingPending.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={loadFriendships}
+                            disabled={friendshipsLoading}
+                            aria-label="Actualizar solicitudes"
+                            className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+                          >
+                            <RefreshCw
+                              className={`h-3.5 w-3.5 ${
+                                friendshipsLoading ? 'animate-spin' : ''
+                              }`}
+                            />
                           </button>
-                        );
-                      })}
+                        </div>
+
+                        {incomingPending.length === 0 ? (
+                          <p className="px-2 py-2 text-xs text-slate-500 dark:text-slate-400">
+                            No tienes solicitudes recibidas pendientes.
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {incomingPending.map((entry) => {
+                              const { peer, friendship } = entry;
+                              const busy = friendshipBusyId === friendship.$id;
+                              return (
+                                <div
+                                  key={friendship.$id}
+                                  className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 dark:border-slate-800 dark:bg-slate-950/60"
+                                >
+                                  <div className="flex items-center gap-2.5">
+                                    <UserAvatar
+                                      name={peer.displayName || peer.username}
+                                      avatarUrl={peer.avatarUrl}
+                                      size="sm"
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                                        {peer.displayName || peer.username}
+                                      </p>
+                                      <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                        @{peer.username} · Solicitud recibida
+                                      </p>
+                                    </div>
+                                  </div>
+
+                                  <div className="mt-2.5 flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAcceptFriend(entry)}
+                                      disabled={busy}
+                                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                                    >
+                                      {busy ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : (
+                                        <Check className="h-3.5 w-3.5" />
+                                      )}
+                                      <span>Aceptar</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDeleteFriendship(entry)
+                                      }
+                                      disabled={busy}
+                                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                      <span>Rechazar</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+
+                      {/* Solicitudes enviadas */}
+                      <section>
+                        <div className="px-2 pb-2">
+                          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                            Solicitudes enviadas ({outgoingPending.length})
+                          </span>
+                        </div>
+
+                        {outgoingPending.length === 0 ? (
+                          <p className="px-2 py-2 text-xs text-slate-500 dark:text-slate-400">
+                            No tienes solicitudes enviadas en espera.
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {outgoingPending.map((entry) => {
+                              const { peer, friendship } = entry;
+                              const busy = friendshipBusyId === friendship.$id;
+                              return (
+                                <div
+                                  key={friendship.$id}
+                                  className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 dark:border-slate-800 dark:bg-slate-950/60"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex min-w-0 items-center gap-2.5">
+                                      <UserAvatar
+                                        name={peer.displayName || peer.username}
+                                        avatarUrl={peer.avatarUrl}
+                                        size="sm"
+                                      />
+                                      <div className="min-w-0">
+                                        <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                                          {peer.displayName || peer.username}
+                                        </p>
+                                        <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                          @{peer.username}
+                                        </p>
+                                      </div>
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDeleteFriendship(entry)
+                                      }
+                                      disabled={busy}
+                                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-300 whitespace-nowrap shrink-0"
+                                    >
+                                      {busy ? 'Cancelando...' : 'Cancelar'}
+                                    </button>
+                                  </div>
+                                  <p className="mt-2 flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                                    <Clock className="h-3 w-3 shrink-0" />
+                                    <span>
+                                      Espera a que acepte la solicitud para chatear.
+                                    </span>
+                                  </p>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
                     </div>
                   )}
-                </section>
+
+                  {/* TAB 3: AÑADIR AMIGO */}
+                  {friendsTab === 'add' && (
+                    <section className="space-y-3 px-1">
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                        <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                          Añadir amigo por @usuario
+                        </p>
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                          Escribe el @usuario exacto para enviar una solicitud de
+                          amistad.
+                        </p>
+
+                        <form
+                          onSubmit={handleInlineAddFriendSearch}
+                          className="mt-3 space-y-2"
+                        >
+                          <div className="relative flex items-center">
+                            <span className="pointer-events-none absolute left-3 font-mono text-xs font-semibold text-slate-400">
+                              @
+                            </span>
+                            <input
+                              type="text"
+                              value={addFriendInput}
+                              onChange={(e) => {
+                                setAddFriendInput(
+                                  e.target.value.replace(/^@+/, '')
+                                );
+                                setAddFriendInfo(null);
+                                setAddFriendSuccess(null);
+                              }}
+                              placeholder="usuario.exacto"
+                              aria-label="@usuario exacto"
+                              className="w-full appearance-none rounded-lg border border-slate-300 bg-slate-100 py-2 pl-7 pr-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+                            />
+                          </div>
+                          <button
+                            type="submit"
+                            disabled={
+                              addFriendSearching || !addFriendInput.trim()
+                            }
+                            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            {addFriendSearching ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Search className="h-3.5 w-3.5" />
+                            )}
+                            <span>Buscar @usuario</span>
+                          </button>
+                        </form>
+                      </div>
+
+                      <ErrorBanner
+                        error={addFriendError}
+                        onDismiss={() => setAddFriendError(null)}
+                      />
+
+                      {addFriendInfo && (
+                        <p className="px-1 text-xs text-amber-700 dark:text-amber-400">
+                          {addFriendInfo}
+                        </p>
+                      )}
+
+                      {addFriendSuccess && (
+                        <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+                          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          <span>{addFriendSuccess}</span>
+                        </div>
+                      )}
+
+                      {addFriendFound &&
+                        (() => {
+                          const existingRel =
+                            friendships.find(
+                              (f) => f.peer.uid === addFriendFound.uid
+                            ) ?? null;
+
+                          return (
+                            <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+                              <div className="flex items-center gap-2.5">
+                                <UserAvatar
+                                  name={
+                                    addFriendFound.displayName ||
+                                    addFriendFound.username
+                                  }
+                                  avatarUrl={addFriendFound.avatarUrl}
+                                  size="md"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                                    {addFriendFound.displayName ||
+                                      addFriendFound.username}
+                                  </p>
+                                  <p className="truncate font-mono text-xs text-blue-600 dark:text-blue-400">
+                                    @{addFriendFound.username}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="mt-3">
+                                {existingRel?.friendship.status ===
+                                'accepted' ? (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                                      <UserCheck className="h-3.5 w-3.5" />
+                                      <span>Ya es tu amigo</span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleSelectDm(addFriendFound)
+                                      }
+                                      className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                                    >
+                                      Abrir DM
+                                    </button>
+                                  </div>
+                                ) : existingRel?.friendship.status ===
+                                  'pending' ? (
+                                  existingRel.direction === 'outgoing' ? (
+                                    <p className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+                                      <Clock className="h-3.5 w-3.5 shrink-0" />
+                                      <span>
+                                        Solicitud pendiente. Espera a que la acepte.
+                                      </span>
+                                    </p>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setFriendsTab('pending')}
+                                      className="w-full rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                                    >
+                                      Te envió solicitud · Ir a Pendientes
+                                    </button>
+                                  )
+                                ) : existingRel?.friendship.status ===
+                                  'blocked' ? (
+                                  <p className="text-xs text-red-600 dark:text-red-400">
+                                    No disponible para solicitudes.
+                                  </p>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={handleInlineSendFriendRequest}
+                                    disabled={addFriendSending}
+                                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                                  >
+                                    {addFriendSending ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <UserPlus className="h-3.5 w-3.5" />
+                                    )}
+                                    <span>
+                                      {addFriendSending
+                                        ? 'Enviando solicitud...'
+                                        : 'Agregar amigo'}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
+                    </section>
+                  )}
+                </div>
               ) : (
                 /* Canales públicos de usuarios (tabla Canales) */
                 <div className="space-y-5">
@@ -2176,16 +2742,21 @@ export function ChatWorkspace({
                     </button>
                   )}
 
-                {activeConversation.type === 'dm' && (
+                {activeConversation.type === 'dm' && activeDmRelation && (
                   <button
                     type="button"
-                    onClick={() => handleRemoveContact(activeConversation.peer)}
-                    title="Quitar de mis contactos"
-                    aria-label="Quitar de mis contactos"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400 whitespace-nowrap shrink-0"
+                    onClick={() => handleDeleteFriendship(activeDmRelation)}
+                    disabled={friendshipBusyId === activeDmRelation.friendship.$id}
+                    title="Eliminar amigo"
+                    aria-label="Eliminar amigo"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400 whitespace-nowrap shrink-0"
                   >
-                    <UserMinus className="h-3.5 w-3.5" />
-                    <span className="hidden lg:inline">Quitar</span>
+                    {friendshipBusyId === activeDmRelation.friendship.$id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <UserMinus className="h-3.5 w-3.5" />
+                    )}
+                    <span className="hidden lg:inline">Eliminar amigo</span>
                   </button>
                 )}
 
@@ -2335,7 +2906,9 @@ export function ChatWorkspace({
                                   >
                                     {formatMessageTime(msgDate)}
                                   </time>
-                                  <CheckCheck className="h-3.5 w-3.5" />
+                                  {activeConversation.type === 'dm' && (
+                                    <CheckCheck className="h-3.5 w-3.5" />
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -2400,65 +2973,95 @@ export function ChatWorkspace({
                   className="mb-2.5"
                 />
 
-                {emojiOpen && (
-                  <div className="mb-2.5 flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-slate-950">
-                    {QUICK_EMOJIS.map((emoji) => (
-                      <button
-                        key={emoji}
-                        type="button"
-                        onClick={() => insertEmoji(emoji)}
-                        className="rounded-lg px-2 py-1 text-lg transition-colors hover:bg-slate-200 dark:hover:bg-slate-800"
-                      >
-                        {emoji}
-                      </button>
-                    ))}
+                {activeConversation.type === 'dm' && !isActiveDmAllowed ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300/70 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
+                    <div className="flex items-center gap-2.5">
+                      <Lock className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        {activeDmRelation?.friendship.status === 'pending'
+                          ? activeDmRelation.direction === 'incoming'
+                            ? `Acepta la solicitud de @${activeConversation.peer.username} para poder chatear.`
+                            : `Debes esperar a que @${activeConversation.peer.username} acepte tu solicitud antes de chatear.`
+                          : `Solo puedes enviar mensajes privados a usuarios con amistad aceptada.`}
+                      </span>
+                    </div>
+                    {activeDmRelation?.friendship.status === 'pending' &&
+                      activeDmRelation.direction === 'incoming' && (
+                        <button
+                          type="button"
+                          onClick={() => handleAcceptFriend(activeDmRelation)}
+                          disabled={
+                            friendshipBusyId === activeDmRelation.friendship.$id
+                          }
+                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          Aceptar solicitud
+                        </button>
+                      )}
                   </div>
-                )}
-
-                <form
-                  onSubmit={handleComposerSubmit}
-                  className="flex items-end gap-2"
-                >
-                  <div className="flex flex-1 items-end gap-2 rounded-2xl border border-slate-300 bg-slate-100 px-3 py-2 outline-none transition-colors focus-within:border-blue-500 focus-within:bg-slate-100 focus-within:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:focus-within:border-blue-500 dark:focus-within:bg-[#0f172a]">
-                    <button
-                      type="button"
-                      onClick={() => setEmojiOpen((prev) => !prev)}
-                      aria-label="Insertar emoji"
-                      className="mb-0.5 rounded-lg p-1 text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
-                    >
-                      <Smile className="h-5 w-5" />
-                    </button>
-
-                    <textarea
-                      ref={textareaRef}
-                      rows={1}
-                      value={composerText}
-                      onChange={(e) => setComposerText(e.target.value)}
-                      onKeyDown={handleComposerKeyDown}
-                      maxLength={2000}
-                      placeholder={
-                        activeConversation.type === 'dm'
-                          ? `Mensaje para @${activeConversation.peer.username}...`
-                          : `Escribe en #${activeConversation.channel.name}...`
-                      }
-                      aria-label="Escribir mensaje"
-                      className="max-h-32 min-h-[24px] flex-1 resize-none appearance-none border-0 bg-transparent py-1 text-sm text-slate-900 caret-blue-600 placeholder:text-slate-400 focus:bg-transparent focus:outline-none focus:ring-0 dark:bg-transparent dark:text-white dark:caret-blue-400 dark:placeholder:text-slate-400 dark:focus:bg-transparent"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={!composerText.trim() || sending}
-                    aria-label="Enviar mensaje"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-blue-500"
-                  >
-                    {sending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Send className="h-4 w-4" />
+                ) : (
+                  <>
+                    {emojiOpen && (
+                      <div className="mb-2.5 flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-slate-950">
+                        {QUICK_EMOJIS.map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            onClick={() => insertEmoji(emoji)}
+                            className="rounded-lg px-2 py-1 text-lg transition-colors hover:bg-slate-200 dark:hover:bg-slate-800"
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
                     )}
-                  </button>
-                </form>
+
+                    <form
+                      onSubmit={handleComposerSubmit}
+                      className="flex items-end gap-2"
+                    >
+                      <div className="flex flex-1 items-end gap-2 rounded-2xl border border-slate-300 bg-slate-100 px-3 py-2 outline-none transition-colors focus-within:border-blue-500 focus-within:bg-slate-100 focus-within:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:focus-within:border-blue-500 dark:focus-within:bg-[#0f172a]">
+                        <button
+                          type="button"
+                          onClick={() => setEmojiOpen((prev) => !prev)}
+                          aria-label="Insertar emoji"
+                          className="mb-0.5 rounded-lg p-1 text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+                        >
+                          <Smile className="h-5 w-5" />
+                        </button>
+
+                        <textarea
+                          ref={textareaRef}
+                          rows={1}
+                          value={composerText}
+                          onChange={(e) => setComposerText(e.target.value)}
+                          onKeyDown={handleComposerKeyDown}
+                          maxLength={2000}
+                          placeholder={
+                            activeConversation.type === 'dm'
+                              ? `Mensaje para @${activeConversation.peer.username}...`
+                              : `Escribe en #${activeConversation.channel.name}...`
+                          }
+                          aria-label="Escribir mensaje"
+                          className="max-h-32 min-h-[24px] flex-1 resize-none appearance-none border-0 bg-transparent py-1 text-sm text-slate-900 caret-blue-600 placeholder:text-slate-400 focus:bg-transparent focus:outline-none focus:ring-0 dark:bg-transparent dark:text-white dark:caret-blue-400 dark:placeholder:text-slate-400 dark:focus:bg-transparent"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={!composerText.trim() || sending}
+                        aria-label="Enviar mensaje"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-blue-500"
+                      >
+                        {sending ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Send className="h-4 w-4" />
+                        )}
+                      </button>
+                    </form>
+                  </>
+                )}
               </div>
             </footer>
           </>
@@ -2469,20 +3072,24 @@ export function ChatWorkspace({
       {addingContact && (
         <AddContactModal
           myProfile={profile}
-          existingContacts={contacts}
+          existingFriendships={friendships}
           onClose={() => setAddingContact(false)}
-          onAdded={(contact) => {
-            setContacts((prev) => {
-              if (prev.some((c) => c.uid === contact.uid)) return prev;
-              return [...prev, contact].sort((a, b) =>
-                (a.displayName || a.username).localeCompare(
-                  b.displayName || b.username,
-                  'es'
-                )
-              );
+          onRequestSent={(entry) => {
+            setFriendships((prev) => {
+              if (prev.some((f) => f.friendship.$id === entry.friendship.$id)) {
+                return prev;
+              }
+              return [...prev, entry];
             });
-            handleSelectDm(contact);
-            setAddingContact(false);
+            setWorkspaceScope({ mode: 'home', tab: 'chats' });
+            setFriendsTab('pending');
+          }}
+          onGoToPending={() => {
+            setWorkspaceScope({ mode: 'home', tab: 'chats' });
+            setFriendsTab('pending');
+          }}
+          onOpenDm={(peer) => {
+            handleSelectDm(peer);
           }}
         />
       )}
@@ -2616,14 +3223,16 @@ export function ChatWorkspace({
       )}
 
       {editingProfile && (
-        <ProfileSetupView
+        <ProfileSettingsView
           accountUser={accountUser}
-          existingProfile={profile}
-          isModal
-          onCancel={() => setEditingProfile(false)}
-          onSaved={(updated) => {
-            onProfileUpdated(updated);
+          profile={profile}
+          onClose={() => setEditingProfile(false)}
+          onSignOut={() => {
             setEditingProfile(false);
+            onSignOut();
+          }}
+          onProfileUpdated={(updated) => {
+            onProfileUpdated(updated);
           }}
         />
       )}

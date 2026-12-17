@@ -21,6 +21,7 @@ export const APPWRITE_CONFIG = {
     servers: '6b2404e5002aa19acc71', // Servidores
     serverChannels: '6b2406b10016fa743db0', // Canales_Servidor
     members: '6b24077e003b51673d49', // Miembros
+    friendships: '6b2438ab00259208e396', // Amistades
   },
 } as const;
 

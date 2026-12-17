@@ -50,6 +50,20 @@ export interface ServerMemberWithProfile {
   profile: UserProfileRow | null;
 }
 
+export type FriendshipStatus = 'pending' | 'accepted' | 'blocked';
+
+export interface FriendshipRow extends Models.Row {
+  senderId: string;
+  receiverId: string;
+  status: FriendshipStatus | string;
+}
+
+export interface FriendshipEntry {
+  friendship: FriendshipRow;
+  peer: UserProfileRow;
+  direction: 'incoming' | 'outgoing';
+}
+
 export interface MessageRow extends Models.Row {
   chatId: string;
   senderId: string;
