@@ -9,25 +9,25 @@ export function BrandMark({ className = 'h-7 w-7' }: { className?: string }) {
       className={className}
       aria-hidden="true"
     >
-      <rect width="32" height="32" rx="8" className="fill-blue-600 dark:fill-blue-500" />
+      <rect width="32" height="32" rx="8" className="theme-brand-fill" />
       <path
         d="M9 11.5C9 10.1193 10.1193 9 11.5 9H20.5C21.8807 9 23 10.1193 23 11.5V17.5C23 18.8807 21.8807 20 20.5 20H14.5L10 23.5V20H11.5C10.1193 20 9 18.8807 9 17.5V11.5Z"
         className="fill-white"
       />
-      <circle cx="13.5" cy="14.5" r="1.25" className="fill-blue-600 dark:fill-blue-500" />
-      <circle cx="16.5" cy="14.5" r="1.25" className="fill-blue-600 dark:fill-blue-500" />
-      <circle cx="19.5" cy="14.5" r="1.25" className="fill-blue-600 dark:fill-blue-500" />
+      <circle cx="13.5" cy="14.5" r="1.25" className="theme-brand-fill" />
+      <circle cx="16.5" cy="14.5" r="1.25" className="theme-brand-fill" />
+      <circle cx="19.5" cy="14.5" r="1.25" className="theme-brand-fill" />
     </svg>
   );
 }
 
 const AVATAR_TONES = [
-  'bg-blue-600 text-white',
-  'bg-slate-700 text-white',
-  'bg-indigo-600 text-white',
-  'bg-teal-600 text-white',
-  'bg-sky-700 text-white',
+  'theme-accent-solid',
+  'bg-neutral-700 text-white',
+  'theme-btn-primary',
   'bg-zinc-700 text-white',
+  'bg-stone-700 text-white',
+  'bg-neutral-800 text-white',
 ];
 
 function getToneForName(seed: string): string {

@@ -79,14 +79,13 @@ function getRoleMeta(role: string): { label: string; toneClass: string } {
     case 'admin':
       return {
         label: 'Administrador',
-        toneClass:
-          'border-blue-300/70 bg-blue-50 text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-300',
+        toneClass: 'nexo-accent-tint-border theme-accent-soft theme-accent-text',
       };
     case 'moderator':
       return {
         label: 'Moderador',
         toneClass:
-          'border-emerald-300/70 bg-emerald-50 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300',
+          'border-amber-300/60 bg-amber-50/70 text-amber-800 dark:border-amber-800/50 dark:bg-amber-950/35 dark:text-amber-300',
       };
     default:
       return {
@@ -359,14 +358,15 @@ export function UserProfileCardModal({
         }
       }}
     >
-      <div className="relative w-full max-w-md min-w-0 my-auto rounded-2xl border border-slate-200 bg-white shadow-2xl transition-all dark:border-slate-800 dark:bg-[#111827] max-h-[88dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] nexo-scroll flex flex-col overscroll-contain">
+      <div className="theme-panel-surface theme-border relative w-full max-w-md min-w-0 my-auto rounded-2xl border shadow-2xl transition-all max-h-[88dvh] overflow-y-auto [-webkit-overflow-scrolling:touch] nexo-scroll flex flex-col overscroll-contain">
         {/* Discord-style Top Banner */}
         <div
           onClick={() => {
             if (cleanBannerUrl) setViewingBanner(true);
           }}
           title={cleanBannerUrl ? 'Toca para ver el banner en tamaño grande' : undefined}
-          className={`relative h-24 sm:h-28 w-full rounded-t-2xl overflow-hidden shrink-0 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 dark:from-blue-700 dark:via-indigo-800 dark:to-slate-900 ${
+          style={!showBannerImage ? { background: 'var(--theme-gradient)' } : undefined}
+          className={`relative h-24 sm:h-28 w-full rounded-t-2xl overflow-hidden shrink-0 ${
             cleanBannerUrl ? 'cursor-pointer' : ''
           }`}
         >
@@ -411,13 +411,15 @@ export function UserProfileCardModal({
                     alt={`Avatar de ${user.displayName || user.username}`}
                     referrerPolicy="no-referrer"
                     onError={markAvatarFailed}
-                    className="h-20 w-20 sm:h-22 sm:w-22 rounded-full border-4 border-white bg-slate-100 object-cover shadow-md transition-transform duration-150 group-hover:scale-[1.03] dark:border-[#111827] dark:bg-slate-800"
+                    style={{ borderColor: 'var(--theme-bg-panel)' }}
+                    className="h-20 w-20 sm:h-22 sm:w-22 rounded-full border-4 bg-slate-100 object-cover shadow-md transition-transform duration-150 group-hover:scale-[1.03] dark:bg-slate-800"
                   />
                 </button>
               ) : (
                 <div
                   aria-label={`Iniciales de ${user.displayName || user.username}`}
-                  className="flex h-20 w-20 sm:h-22 sm:w-22 items-center justify-center rounded-full border-4 border-white bg-blue-600 font-display text-2xl font-bold text-white shadow-md select-none dark:border-[#111827]"
+                  style={{ borderColor: 'var(--theme-bg-panel)' }}
+                  className="theme-accent-solid flex h-20 w-20 sm:h-22 sm:w-22 items-center justify-center rounded-full border-4 font-display text-2xl font-bold text-white shadow-md select-none"
                 >
                   {getInitials(user.displayName || user.username)}
                 </div>
@@ -427,13 +429,13 @@ export function UserProfileCardModal({
             {/* Quick Relationship Badge in Header */}
             <div className="shrink-0 flex items-center gap-1.5 min-w-0">
               {friendshipRelation?.friendship.status === 'accepted' && (
-                <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                <span className="nexo-accent-tint-border theme-accent-soft theme-accent-text inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold">
                   <UserCheck className="h-3 w-3 shrink-0" />
                   <span className="truncate">Amigos</span>
                 </span>
               )}
               {isSelf && (
-                <span className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300">
+                <span className="nexo-accent-tint-border theme-accent-soft theme-accent-text inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold">
                   <span className="truncate">Tu perfil</span>
                 </span>
               )}
@@ -447,7 +449,7 @@ export function UserProfileCardModal({
             </h2>
 
             <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
-              <span className="font-mono text-sm text-blue-600 dark:text-blue-400 truncate">
+              <span className="theme-accent-text font-mono text-sm truncate">
                 @{user.username}
               </span>
               <button
@@ -455,10 +457,10 @@ export function UserProfileCardModal({
                 onClick={handleCopyUsername}
                 title="Copiar @usuario"
                 aria-label="Copiar @usuario"
-                className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
+                className="theme-hover-accent shrink-0 rounded p-1 text-slate-400 transition-colors"
               >
                 {copiedHandle ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                  <Check className="theme-accent-text h-3.5 w-3.5" />
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
                 )}
@@ -488,9 +490,9 @@ export function UserProfileCardModal({
           {(visibleNote || isSelf) && (
             <div className="mt-3 min-w-0">
               {visibleNote ? (
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-[#0B1120] min-w-0">
+                <div className="theme-elevated-surface theme-border flex items-center justify-between gap-2 rounded-xl border px-3 py-2 min-w-0">
                   <div className="flex min-w-0 items-start gap-2">
-                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-500" />
+                    <Sparkles className="theme-accent-text mt-0.5 h-3.5 w-3.5 shrink-0" />
                     <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-200 break-words">
                       {visibleNote.content}
                     </p>
@@ -500,7 +502,7 @@ export function UserProfileCardModal({
                       type="button"
                       onClick={() => setEditingNote(true)}
                       aria-label="Editar nota"
-                      className="shrink-0 rounded-md px-2 py-1 text-[11px] font-semibold text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-slate-800"
+                      className="theme-accent-text theme-hover-accent shrink-0 rounded-md px-2 py-1 text-[11px] font-semibold"
                     >
                       Editar
                     </button>
@@ -511,9 +513,9 @@ export function UserProfileCardModal({
                   <button
                     type="button"
                     onClick={() => setEditingNote(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-blue-400 hover:text-blue-600 dark:border-slate-700 dark:bg-[#0B1120] dark:text-slate-300 dark:hover:border-blue-500 dark:hover:text-blue-400"
+                    className="theme-elevated-surface theme-border theme-hover-accent inline-flex items-center gap-1.5 rounded-xl border border-dashed px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors dark:text-slate-300"
                   >
-                    <Sparkles className="h-3.5 w-3.5 text-blue-500" />
+                    <Sparkles className="theme-accent-text h-3.5 w-3.5" />
                     <span>Agregar nota de 24h</span>
                   </button>
                 )
@@ -529,8 +531,8 @@ export function UserProfileCardModal({
           )}
 
           {actionNotice && (
-            <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200 min-w-0">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <div className="nexo-accent-tint-border theme-accent-soft theme-accent-text mt-4 flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium min-w-0">
+              <CheckCircle2 className="theme-accent-text h-4 w-4 shrink-0" />
               <span className="truncate">{actionNotice}</span>
             </div>
           )}
@@ -585,7 +587,7 @@ export function UserProfileCardModal({
                     onClose();
                     onOpenDm?.(user);
                   }}
-                  className="flex-1 min-w-0 inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 px-4 text-sm font-semibold text-white hover:bg-blue-700 dark:hover:bg-blue-500 transition-colors"
+                  className="theme-btn-primary flex-1 min-w-0 inline-flex items-center justify-center gap-2 rounded-xl py-2.5 px-4 text-sm font-semibold transition-opacity"
                 >
                   <MessageCircle className="h-4 w-4 shrink-0" />
                   <span className="truncate">Enviar mensaje</span>
@@ -619,7 +621,7 @@ export function UserProfileCardModal({
                       type="button"
                       onClick={handleAcceptRequest}
                       disabled={busy}
-                      className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 px-4 text-sm font-semibold text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
+                      className="theme-btn-primary flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-4 text-sm font-semibold transition-opacity disabled:opacity-50"
                     >
                       {busy ? (
                         <Loader2 className="h-4 w-4 animate-spin shrink-0" />
@@ -671,7 +673,7 @@ export function UserProfileCardModal({
                 type="button"
                 onClick={handleSendRequest}
                 disabled={busy}
-                className="w-full min-w-0 inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 px-4 text-sm font-semibold text-white hover:bg-blue-700 dark:hover:bg-blue-500 transition-colors disabled:opacity-50"
+                className="theme-btn-primary w-full min-w-0 inline-flex items-center justify-center gap-2 rounded-xl py-2.5 px-4 text-sm font-semibold transition-opacity disabled:opacity-50"
               >
                 {busy ? (
                   <Loader2 className="h-4 w-4 animate-spin shrink-0" />

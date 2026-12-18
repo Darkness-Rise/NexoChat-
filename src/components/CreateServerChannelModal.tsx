@@ -73,7 +73,7 @@ export function CreateServerChannelModal({
       aria-label="Crear canal en servidor"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
     >
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+      <div className="theme-panel-surface theme-border w-full max-w-md rounded-2xl border p-6">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
@@ -113,7 +113,7 @@ export function CreateServerChannelModal({
               onChange={(e) =>
                 setChannelType(e.target.value as 'text' | 'announcements')
               }
-              className="mt-1.5 w-full appearance-none rounded-lg border border-slate-300 bg-slate-100 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+              className="theme-input mt-1.5 w-full appearance-none rounded-lg px-3.5 py-2.5 text-sm text-slate-900 dark:text-white"
             >
               <option value="text">Texto</option>
               <option value="announcements">Anuncios</option>
@@ -142,7 +142,7 @@ export function CreateServerChannelModal({
                 maxLength={48}
                 required
                 autoFocus
-                className="w-full appearance-none rounded-lg border border-slate-300 bg-slate-100 py-2.5 pl-9 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+                className="theme-input w-full appearance-none rounded-lg py-2.5 pl-9 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-400"
               />
             </div>
             <p
@@ -166,14 +166,14 @@ export function CreateServerChannelModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="theme-btn-soft rounded-lg px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={saving || previewName.length < 2 || isDuplicate}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+              className="theme-btn-primary inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               {saving && <Loader2 className="h-4 w-4 animate-spin" />}
               <span>{saving ? 'Creando...' : 'Crear canal'}</span>

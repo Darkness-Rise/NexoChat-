@@ -77,10 +77,10 @@ type CodeAvailabilityState =
   | 'error';
 
 const INPUT_CLASS =
-  'w-full appearance-none rounded-lg border border-slate-300 bg-slate-100 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]';
+  'theme-input w-full appearance-none rounded-lg px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-400';
 
 const SELECT_CLASS =
-  'rounded-lg border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:focus:border-blue-500';
+  'theme-input rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-white';
 
 function getServerInitials(name: string): string {
   const clean = name.trim();
@@ -106,14 +106,13 @@ function getRoleMeta(role: string): {
     case 'admin':
       return {
         label: 'Admin',
-        toneClass:
-          'border-blue-300/70 bg-blue-50 text-blue-800 dark:border-blue-700/60 dark:bg-blue-950/50 dark:text-blue-300',
+        toneClass: 'nexo-accent-tint-border theme-accent-soft theme-accent-text',
       };
     case 'moderator':
       return {
         label: 'Moderador',
         toneClass:
-          'border-emerald-300/70 bg-emerald-50 text-emerald-800 dark:border-emerald-700/60 dark:bg-emerald-950/50 dark:text-emerald-300',
+          'border-amber-300/60 bg-amber-50/70 text-amber-800 dark:border-amber-800/50 dark:bg-amber-950/35 dark:text-amber-300',
       };
     default:
       return {
@@ -253,7 +252,7 @@ export function ServerSettingsView({
     loadMembers();
   }, [loadMembers]);
 
-  // Live InviteCode availability validation
+  // Live inviteCode availability validation
   useEffect(() => {
     const clean = normalizeInviteCode(inviteInput);
     if (clean === currentServerInvite) {
@@ -385,7 +384,7 @@ export function ServerSettingsView({
       window.setTimeout(() => setInviteSavedMsg(false), 2500);
     } catch (err) {
       setGlobalError(
-        formatAppwriteError(err, 'No se pudo actualizar el InviteCode')
+        formatAppwriteError(err, 'No se pudo actualizar el inviteCode')
       );
     } finally {
       setSavingInvite(false);
@@ -552,10 +551,10 @@ export function ServerSettingsView({
       role="dialog"
       aria-modal="true"
       aria-label={`Ajustes de ${server.name}`}
-      className="fixed inset-0 z-50 flex flex-col bg-slate-50 text-slate-900 dark:bg-[#0B101B] dark:text-slate-100 md:flex-row"
+      className="nexo-app-surface fixed inset-0 z-50 flex flex-col text-slate-900 dark:text-slate-100 md:flex-row"
     >
       {/* Mobile Header & Horizontal Section Tabs */}
-      <header className="shrink-0 border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:hidden">
+      <header className="theme-header-surface theme-border shrink-0 border-b md:hidden">
         <div className="flex items-center justify-between gap-3 px-4 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
@@ -608,8 +607,8 @@ export function ServerSettingsView({
                       ? 'bg-red-600 text-white'
                       : 'text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40'
                     : active
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                      ? 'theme-btn-primary'
+                      : 'theme-elevated-surface theme-hover-accent text-slate-700 dark:text-slate-300'
                 }`}
               >
                 {item.label}
@@ -620,7 +619,7 @@ export function ServerSettingsView({
       </header>
 
       {/* Desktop Left Navigation Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col items-end border-r border-slate-200 bg-slate-100/80 px-4 py-10 dark:border-slate-800 dark:bg-slate-900 md:flex lg:w-72">
+      <aside className="nexo-sidebar-surface theme-border hidden w-64 shrink-0 flex-col items-end border-r px-4 py-10 md:flex lg:w-72">
         <div className="flex w-full max-w-[220px] flex-1 flex-col">
           <div className="px-3 pb-3">
             <p className="truncate font-display text-sm font-bold text-slate-900 dark:text-white">
@@ -646,8 +645,8 @@ export function ServerSettingsView({
                     }}
                     className={`flex w-full items-center rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors ${
                       active
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-700 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                        ? 'theme-btn-primary'
+                        : 'theme-hover-accent text-slate-700 dark:text-slate-300'
                     }`}
                   >
                     {item.label}
@@ -718,7 +717,7 @@ export function ServerSettingsView({
 
               <form onSubmit={handleOverviewSubmit} className="space-y-6">
                 {/* Circular live preview */}
-                <div className="flex flex-col items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center">
+                <div className="theme-panel-surface theme-border flex flex-col items-start gap-4 rounded-2xl border p-5 sm:flex-row sm:items-center">
                   <button
                     type="button"
                     onClick={() => setViewingServerIcon(true)}
@@ -735,10 +734,10 @@ export function ServerSettingsView({
                           markResolvedIconFailed();
                           setIconFailed(true);
                         }}
-                        className="h-20 w-20 shrink-0 rounded-full border border-slate-200 object-cover shadow-sm group-hover:ring-2 group-hover:ring-blue-500/60 dark:border-slate-700"
+                        className="theme-border h-20 w-20 shrink-0 rounded-full border object-cover shadow-sm"
                       />
                     ) : (
-                      <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-full bg-blue-600 font-display text-xl font-bold text-white shadow-sm group-hover:ring-2 group-hover:ring-blue-500/60">
+                      <div className="theme-accent-solid flex h-20 w-20 shrink-0 items-center justify-center rounded-full font-display text-xl font-bold text-white shadow-sm">
                         {getServerInitials(name || server.name)}
                       </div>
                     )}
@@ -754,7 +753,7 @@ export function ServerSettingsView({
                   </div>
                 </div>
 
-                <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+                <div className="theme-panel-surface theme-border space-y-4 rounded-2xl border p-5">
                   <div>
                     <div className="flex items-center justify-between">
                       <label
@@ -796,7 +795,7 @@ export function ServerSettingsView({
                           title="Ver icono en tamaño grande"
                           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
                         >
-                          <Eye className="h-3.5 w-3.5 text-blue-500" />
+                          <Eye className="theme-accent-text h-3.5 w-3.5" />
                           <span>Ver icono</span>
                         </button>
                         <input
@@ -810,12 +809,12 @@ export function ServerSettingsView({
                           type="button"
                           onClick={() => serverIconInputRef.current?.click()}
                           disabled={uploadingIcon || savingOverview}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-200 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                          className="theme-btn-soft inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-50 dark:text-slate-200 whitespace-nowrap shrink-0"
                         >
                           {uploadingIcon ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           ) : (
-                            <ImagePlus className="h-3.5 w-3.5 text-blue-500" />
+                            <ImagePlus className="theme-accent-text h-3.5 w-3.5" />
                           )}
                           <span>
                             {uploadingIcon ? 'Subiendo...' : 'Subir desde galería'}
@@ -841,7 +840,7 @@ export function ServerSettingsView({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                    <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                    <div className="theme-accent-text text-xs font-medium">
                       {overviewSavedMsg && (
                         <span className="inline-flex items-center gap-1.5">
                           <CheckCircle2 className="h-4 w-4" />
@@ -857,7 +856,7 @@ export function ServerSettingsView({
                         !overviewHasChanges ||
                         name.trim().length < 2
                       }
-                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                      className="theme-btn-primary inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       {savingOverview && (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -880,18 +879,18 @@ export function ServerSettingsView({
                   Invitaciones
                 </h1>
                 <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                  Comparte el código <span className="font-mono">InviteCode</span> para que otros usuarios puedan unirse a {server.name}.
+                  Comparte el código <span className="font-mono">inviteCode</span> para que otros usuarios puedan unirse a {server.name}.
                 </p>
               </div>
 
-              {/* Current InviteCode card */}
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              {/* Current inviteCode card */}
+              <div className="theme-panel-surface theme-border rounded-2xl border p-5">
                 <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Código activo (InviteCode)
+                  Código activo (inviteCode)
                 </p>
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-800 dark:bg-[#0f172a]">
+                <div className="theme-elevated-surface theme-border mt-2 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3">
                   <div className="flex items-center gap-2.5">
-                    <KeyRound className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                    <KeyRound className="theme-accent-text h-4 w-4" />
                     <span className="font-mono text-base font-bold tracking-widest text-slate-900 dark:text-white">
                       {currentServerInvite || 'SIN CÓDIGO'}
                     </span>
@@ -899,11 +898,11 @@ export function ServerSettingsView({
                   <button
                     type="button"
                     onClick={handleCopyInvite}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                    className="theme-btn-soft inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-white whitespace-nowrap shrink-0"
                   >
                     {copiedInvite ? (
                       <>
-                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        <Check className="theme-accent-text h-3.5 w-3.5" />
                         <span>Copiado</span>
                       </>
                     ) : (
@@ -919,14 +918,14 @@ export function ServerSettingsView({
               {canManage && (
                 <form
                   onSubmit={handleInviteSubmit}
-                  className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+                  className="theme-panel-surface theme-border space-y-4 rounded-2xl border p-5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="invite-code-editor"
                       className="block text-sm font-medium text-slate-700 dark:text-slate-300"
                     >
-                      Cambiar o personalizar InviteCode
+                      Cambiar o personalizar inviteCode
                     </label>
                     <button
                       type="button"
@@ -934,7 +933,7 @@ export function ServerSettingsView({
                         setInviteInput(generateRandomInviteCode());
                         setInviteSavedMsg(false);
                       }}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                      className="theme-accent-text inline-flex items-center gap-1.5 text-xs font-semibold hover:underline"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       <span>Generar nuevo</span>
@@ -975,7 +974,7 @@ export function ServerSettingsView({
                       </span>
                     )}
                     {codeStatus === 'available' && (
-                      <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                      <span className="theme-accent-text inline-flex items-center gap-1.5">
                         <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                         <span>Código disponible para usar</span>
                       </span>
@@ -984,7 +983,7 @@ export function ServerSettingsView({
                       <span className="inline-flex items-center gap-1.5 text-red-600 dark:text-red-400">
                         <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                         <span>
-                          Este InviteCode ya pertenece a otro servidor.
+                          Este inviteCode ya pertenece a otro servidor.
                         </span>
                       </span>
                     )}
@@ -996,7 +995,7 @@ export function ServerSettingsView({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                    <div className="theme-accent-text text-xs font-medium">
                       {inviteSavedMsg && (
                         <span className="inline-flex items-center gap-1.5">
                           <CheckCircle2 className="h-4 w-4" />
@@ -1007,7 +1006,7 @@ export function ServerSettingsView({
                     <button
                       type="submit"
                       disabled={!canSaveInvite}
-                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                      className="theme-btn-primary inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       {savingInvite && (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -1050,7 +1049,7 @@ export function ServerSettingsView({
               {/* Create channel form */}
               <form
                 onSubmit={handleCreateChannel}
-                className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+                className="theme-panel-surface theme-border rounded-2xl border p-5"
               >
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                   Nuevo canal
@@ -1089,7 +1088,7 @@ export function ServerSettingsView({
                           e.target.value as 'text' | 'announcements'
                         )
                       }
-                      className="mt-1.5 w-full appearance-none rounded-lg border border-slate-300 bg-slate-100 px-3 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+                      className="theme-input mt-1.5 w-full appearance-none rounded-lg px-3 py-2.5 text-sm text-slate-900 dark:text-white"
                     >
                       <option value="text">Texto</option>
                       <option value="announcements">Anuncios</option>
@@ -1100,7 +1099,7 @@ export function ServerSettingsView({
                     disabled={
                       creatingChannel || newChannelName.trim().length < 2
                     }
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                    className="theme-btn-primary inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2.5 text-sm font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     {creatingChannel ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -1113,7 +1112,7 @@ export function ServerSettingsView({
               </form>
 
               {/* Existing channels list */}
-              <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+              <div className="theme-panel-surface theme-border divide-y divide-slate-200 rounded-2xl border dark:divide-white/10">
                 {channelsList.length === 0 ? (
                   <p className="p-5 text-sm text-slate-500 dark:text-slate-400">
                     No hay canales registrados en este servidor.
@@ -1160,7 +1159,7 @@ export function ServerSettingsView({
                                     e.target.value as 'text' | 'announcements'
                                   )
                                 }
-                                className="mt-1 w-full appearance-none rounded-lg border border-slate-300 bg-slate-100 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+                                className="theme-input mt-1 w-full appearance-none rounded-lg px-3 py-2.5 text-xs font-medium text-slate-900 dark:text-white"
                               >
                                 <option value="text">Texto</option>
                                 <option value="announcements">Anuncios</option>
@@ -1174,7 +1173,7 @@ export function ServerSettingsView({
                                   savingChannelId === ch.$id ||
                                   editingChannelName.trim().length < 2
                                 }
-                                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                className="theme-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-2 text-xs font-semibold transition-opacity disabled:opacity-50"
                               >
                                 {savingChannelId === ch.$id && (
                                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1289,7 +1288,7 @@ export function ServerSettingsView({
                 </button>
               </div>
 
-              <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+              <div className="theme-panel-surface theme-border divide-y divide-slate-200 rounded-2xl border dark:divide-white/10">
                 {membersLoading && members.length === 0 ? (
                   <div className="space-y-3 p-5">
                     {[0, 1, 2].map((i) => (

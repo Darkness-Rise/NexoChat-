@@ -139,7 +139,7 @@ export function ProfileSetupView({
   const previewName = displayName.trim() || accountUser.name || 'Tu nombre';
 
   const formCard = (
-    <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+    <div className="theme-panel-surface theme-border w-full max-w-xl rounded-2xl border p-6 sm:p-8">
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -164,7 +164,7 @@ export function ProfileSetupView({
       </div>
 
       {/* Live message preview */}
-      <div className="mt-6 flex items-center gap-3.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3.5 dark:border-slate-800 dark:bg-slate-950">
+      <div className="theme-elevated-surface theme-border mt-6 flex items-center gap-3.5 rounded-xl border px-4 py-3.5">
         <UserAvatar
           name={previewName}
           avatarUrl={avatarUrl}
@@ -175,7 +175,7 @@ export function ProfileSetupView({
             <span className="truncate font-display text-sm font-semibold text-slate-900 dark:text-white">
               {previewName}
             </span>
-            <span className="font-mono text-xs text-blue-600 dark:text-blue-400">
+            <span className="theme-accent-text font-mono text-xs">
               @{previewHandle}
             </span>
           </div>
@@ -207,14 +207,14 @@ export function ProfileSetupView({
               placeholder="sofia.mendoza"
               required
               maxLength={24}
-              className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-8 pr-10 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-blue-500"
+              className="theme-input w-full rounded-lg py-2.5 pl-8 pr-10 font-mono text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
             />
             <div className="pointer-events-none absolute right-3">
               {checkState.status === 'checking' && (
                 <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
               )}
               {checkState.status === 'available' && (
-                <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <Check className="theme-accent-text h-4 w-4" />
               )}
               {(checkState.status === 'unavailable' || checkState.status === 'error') && (
                 <X className="h-4 w-4 text-red-600 dark:text-red-400" />
@@ -224,7 +224,7 @@ export function ProfileSetupView({
           <p
             className={`mt-1.5 text-xs ${
               checkState.status === 'available'
-                ? 'text-emerald-700 dark:text-emerald-400'
+                ? 'theme-accent-text'
                 : checkState.status === 'unavailable' || checkState.status === 'error'
                   ? 'text-red-600 dark:text-red-400'
                   : 'text-slate-500 dark:text-slate-400'
@@ -250,7 +250,7 @@ export function ProfileSetupView({
             placeholder="Sofía Mendoza"
             required
             maxLength={64}
-            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-blue-500"
+            className="theme-input mt-1.5 w-full rounded-lg px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
           />
         </div>
 
@@ -273,7 +273,7 @@ export function ProfileSetupView({
             value={bio}
             onChange={(e) => setBio(e.target.value)}
             placeholder="Cuéntale a tu equipo a qué te dedicas..."
-            className="mt-1.5 w-full resize-none rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-blue-500"
+            className="theme-input mt-1.5 w-full resize-none rounded-lg px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
           />
         </div>
 
@@ -290,7 +290,7 @@ export function ProfileSetupView({
             value={avatarUrl}
             onChange={(e) => setAvatarUrl(e.target.value)}
             placeholder="https://ejemplo.com/mi-foto.jpg"
-            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-blue-500"
+            className="theme-input mt-1.5 w-full rounded-lg px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
           />
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             Si lo dejas vacío, se generará un avatar con tus iniciales.
@@ -302,7 +302,7 @@ export function ProfileSetupView({
             <button
               type="button"
               onClick={onCancel}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="theme-btn-soft rounded-lg px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
             >
               Cancelar
             </button>
@@ -310,7 +310,7 @@ export function ProfileSetupView({
           <button
             type="submit"
             disabled={saving || checkState.status === 'unavailable' || checkState.status === 'checking'}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-60 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+            className="theme-btn-primary theme-focus-ring inline-flex items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
             <span>
@@ -340,8 +340,8 @@ export function ProfileSetupView({
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex flex-col">
-      <header className="flex items-center justify-between gap-8 border-b border-slate-200 bg-white px-6 py-4 dark:border-slate-800 dark:bg-slate-900">
+    <div className="nexo-app-surface min-h-screen text-slate-900 dark:text-slate-100 flex flex-col">
+      <header className="theme-header-surface theme-border flex items-center justify-between gap-8 border-b px-6 py-4">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
           <BrandMark className="h-7 w-7" />
           <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">

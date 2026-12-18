@@ -121,7 +121,7 @@ export function ServerModal({
       aria-label="Servidores"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
     >
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+      <div className="theme-panel-surface theme-border w-full max-w-md rounded-2xl border p-6">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
@@ -142,13 +142,13 @@ export function ServerModal({
         </div>
 
         {/* Two-option segmented switch */}
-        <div className="mt-4 flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800/80">
+        <div className="theme-tab-track mt-4 flex items-center gap-1 rounded-lg p-1">
           <button
             type="button"
             onClick={() => handleTabSwitch('create')}
             className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
               tab === 'create'
-                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                ? 'theme-tab-active text-slate-900 dark:text-white'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
             }`}
           >
@@ -159,7 +159,7 @@ export function ServerModal({
             onClick={() => handleTabSwitch('join')}
             className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
               tab === 'join'
-                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                ? 'theme-tab-active text-slate-900 dark:text-white'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
             }`}
           >
@@ -171,7 +171,7 @@ export function ServerModal({
 
         {tab === 'create' ? (
           <form onSubmit={handleCreateSubmit} className="mt-5 space-y-4">
-            <div className="flex items-center gap-3.5 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+            <div className="theme-elevated-surface theme-border flex items-center gap-3.5 rounded-xl border p-3">
               {showPreviewImage ? (
                 <img
                   src={resolvedIconSrc!}
@@ -181,10 +181,10 @@ export function ServerModal({
                     markResolvedIconFailed();
                     setIconFailed(true);
                   }}
-                  className="h-12 w-12 shrink-0 rounded-2xl border border-slate-200 object-cover dark:border-slate-700"
+                  className="theme-border h-12 w-12 shrink-0 rounded-2xl border object-cover"
                 />
               ) : (
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-blue-600 font-display text-sm font-bold text-white">
+                <div className="theme-accent-solid flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl font-display text-sm font-bold text-white">
                   {getServerInitials(name)}
                 </div>
               )}
@@ -221,7 +221,7 @@ export function ServerModal({
                   maxLength={64}
                   required
                   autoFocus
-                  className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-9 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-blue-500"
+                  className="theme-input w-full rounded-lg py-2.5 pl-9 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                 />
               </div>
             </div>
@@ -242,7 +242,7 @@ export function ServerModal({
                   setIconFailed(false);
                 }}
                 placeholder="https://ejemplo.com/icono.png"
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-blue-500"
+                className="theme-input mt-1.5 w-full rounded-lg px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
               />
             </div>
 
@@ -250,14 +250,14 @@ export function ServerModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="theme-btn-soft rounded-lg px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={submitting || name.trim().length < 2}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                className="theme-btn-primary inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 {submitting ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -288,7 +288,7 @@ export function ServerModal({
                   maxLength={24}
                   required
                   autoFocus
-                  className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-9 pr-3.5 font-mono text-sm uppercase tracking-wider text-slate-900 placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-blue-500"
+                  className="theme-input w-full rounded-lg py-2.5 pl-9 pr-3.5 font-mono text-sm uppercase tracking-wider text-slate-900 placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                 />
               </div>
               <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
@@ -300,14 +300,14 @@ export function ServerModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="theme-btn-soft rounded-lg px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={submitting || !inviteCode.trim()}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                className="theme-btn-primary inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                 <span>{submitting ? 'Uniéndose...' : 'Unirse al servidor'}</span>

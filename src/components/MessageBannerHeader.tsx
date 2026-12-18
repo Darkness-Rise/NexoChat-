@@ -26,7 +26,10 @@ export function MessageBannerHeader({
           <div className="absolute inset-0 bg-black/40 backdrop-blur-[0.5px]" />
         </div>
       ) : (
-        <div className="absolute inset-0 z-0 bg-gradient-to-r from-blue-900/60 via-indigo-900/60 to-purple-900/60" />
+        <div
+          className="absolute inset-0 z-0 opacity-75"
+          style={{ background: 'var(--theme-gradient)' }}
+        />
       )}
 
       <span className="relative z-10 truncate text-xs font-semibold text-white drop-shadow-xs">

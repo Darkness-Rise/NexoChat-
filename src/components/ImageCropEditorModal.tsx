@@ -629,7 +629,7 @@ export function ImageCropEditorModal({
                     onClick={() => setSelectedAspect(preset.id)}
                     className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors focus:outline-none ${
                       active
-                        ? 'bg-blue-600 text-white'
+                        ? 'theme-btn-primary'
                         : 'border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white'
                     }`}
                   >
@@ -644,7 +644,7 @@ export function ImageCropEditorModal({
           <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-800 bg-[#05080F] p-3 sm:p-4">
             {loadingImage ? (
               <div className="flex h-[240px] w-full flex-col items-center justify-center gap-2 text-slate-400">
-                <Loader2 className="h-6 w-6 animate-spin text-blue-500" />
+                <Loader2 className="theme-accent-text h-6 w-6 animate-spin" />
                 <span className="text-xs">Cargando imagen...</span>
               </div>
             ) : loadError || !imageEl ? (
@@ -719,7 +719,8 @@ export function ImageCropEditorModal({
                   value={zoom}
                   disabled={submitting || loadingImage}
                   onChange={(e) => setZoom(parseFloat(e.target.value))}
-                  className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-700 accent-blue-500 focus:outline-none"
+                  className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-700 focus:outline-none"
+                  style={{ accentColor: 'var(--theme-accent)' }}
                 />
                 <span className="w-10 shrink-0 text-right font-mono text-[11px] text-slate-400">
                   {zoom.toFixed(1)}x
@@ -770,7 +771,7 @@ export function ImageCropEditorModal({
                   aria-label="Voltear horizontalmente"
                   className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors focus:outline-none disabled:opacity-40 ${
                     flipX
-                      ? 'border-blue-500 bg-blue-600/20 text-blue-300'
+                      ? 'theme-accent-border theme-accent-soft theme-accent-text'
                       : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
                   }`}
                 >
@@ -786,7 +787,7 @@ export function ImageCropEditorModal({
                   disabled={submitting || loadingImage}
                   className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors focus:outline-none disabled:opacity-40 ${
                     showAdjustments || brightness !== 100 || contrast !== 100
-                      ? 'border-blue-500 bg-blue-600/20 text-blue-300'
+                      ? 'theme-accent-border theme-accent-soft theme-accent-text'
                       : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
                   }`}
                 >
@@ -822,7 +823,8 @@ export function ImageCropEditorModal({
                     value={brightness}
                     disabled={submitting}
                     onChange={(e) => setBrightness(Number(e.target.value))}
-                    className="h-1.5 flex-1 cursor-pointer appearance-none rounded-lg bg-slate-700 accent-blue-500 focus:outline-none"
+                    className="h-1.5 flex-1 cursor-pointer appearance-none rounded-lg bg-slate-700 focus:outline-none"
+                    style={{ accentColor: 'var(--theme-accent)' }}
                   />
                   <span className="w-10 shrink-0 text-right font-mono text-[11px] text-slate-400">
                     {brightness}%
@@ -831,7 +833,7 @@ export function ImageCropEditorModal({
 
                 <div className="flex items-center gap-3">
                   <span className="flex w-24 shrink-0 items-center gap-1.5 text-xs font-medium text-slate-300">
-                    <SlidersHorizontal className="h-3.5 w-3.5 text-blue-400" />
+                    <SlidersHorizontal className="theme-accent-text h-3.5 w-3.5" />
                     Contraste
                   </span>
                   <input
@@ -843,7 +845,8 @@ export function ImageCropEditorModal({
                     value={contrast}
                     disabled={submitting}
                     onChange={(e) => setContrast(Number(e.target.value))}
-                    className="h-1.5 flex-1 cursor-pointer appearance-none rounded-lg bg-slate-700 accent-blue-500 focus:outline-none"
+                    className="h-1.5 flex-1 cursor-pointer appearance-none rounded-lg bg-slate-700 focus:outline-none"
+                    style={{ accentColor: 'var(--theme-accent)' }}
                   />
                   <span className="w-10 shrink-0 text-right font-mono text-[11px] text-slate-400">
                     {contrast}%
@@ -868,7 +871,7 @@ export function ImageCropEditorModal({
             type="button"
             onClick={handleExportAndConfirm}
             disabled={submitting || loadingImage || Boolean(loadError) || !imageEl}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-500 focus:outline-none disabled:opacity-50"
+            className="theme-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-opacity focus:outline-none disabled:opacity-50"
           >
             {submitting ? (
               <>

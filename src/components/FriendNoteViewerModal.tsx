@@ -65,7 +65,7 @@ export function FriendNoteViewerModal({
       }}
     >
       <div
-        className={`w-full max-w-sm rounded-2xl border border-slate-800 bg-[#0B1120] p-5 shadow-2xl text-slate-100 space-y-4 transition-transform duration-150 ${
+        className={`theme-panel-surface theme-border w-full max-w-sm rounded-2xl border p-5 shadow-2xl text-slate-900 dark:text-slate-100 space-y-4 transition-transform duration-150 ${
           entered ? 'scale-100' : 'scale-95'
         }`}
         onClick={(e) => e.stopPropagation()}
@@ -102,19 +102,19 @@ export function FriendNoteViewerModal({
         </div>
 
         {/* Note Content Bubble */}
-        <div className="rounded-xl border border-indigo-500/25 bg-indigo-950/25 p-4 space-y-2.5">
-          <div className="flex items-center justify-between gap-2 text-indigo-400">
+        <div className="nexo-accent-tint-border theme-accent-soft rounded-xl border p-4 space-y-2.5">
+          <div className="theme-accent-text flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-semibold text-xs uppercase tracking-wider">
               <Sparkles className="h-3.5 w-3.5" />
               <span>Nota (24h)</span>
             </div>
-            <div className="flex items-center gap-1 text-[11px] text-indigo-300/80">
+            <div className="flex items-center gap-1 text-[11px] opacity-85">
               <Clock className="h-3 w-3" />
               <span>{formatNoteTimeLeft(note.expiresAt)}</span>
             </div>
           </div>
 
-          <p className="text-sm font-medium leading-relaxed text-slate-100 break-words whitespace-pre-wrap">
+          <p className="text-sm font-medium leading-relaxed text-slate-900 dark:text-slate-100 break-words whitespace-pre-wrap">
             {note.content}
           </p>
         </div>
@@ -127,7 +127,7 @@ export function FriendNoteViewerModal({
               onClose();
               onOpenDm(user);
             }}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 active:scale-[0.98] focus:outline-none"
+            className="theme-btn-primary flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold shadow-xs transition-opacity active:scale-[0.98] focus:outline-none"
           >
             <MessageCircle className="h-3.5 w-3.5" />
             <span>Enviar mensaje</span>

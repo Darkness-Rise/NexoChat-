@@ -115,7 +115,7 @@ export function AddContactModal({
       aria-label="Añadir amigo"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
     >
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+      <div className="theme-panel-surface theme-border w-full max-w-md rounded-2xl border p-6">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
@@ -136,8 +136,8 @@ export function AddContactModal({
           </button>
         </div>
 
-        <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+        <div className="theme-elevated-surface theme-border mt-4 flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-400">
+          <ShieldCheck className="theme-accent-text mt-0.5 h-4 w-4 shrink-0" />
           <span>
             Solo podrás abrir un chat privado cuando la otra persona acepte tu
             solicitud en Amistades.
@@ -174,7 +174,7 @@ export function AddContactModal({
                 placeholder="ejemplo.usuario"
                 autoFocus
                 required
-                className="w-full appearance-none rounded-lg border border-slate-300 bg-slate-100 py-2.5 pl-8 pr-3 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+                className="theme-input w-full appearance-none rounded-lg py-2.5 pl-8 pr-3 font-mono text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-400"
               />
             </div>
 
@@ -200,14 +200,14 @@ export function AddContactModal({
         )}
 
         {sentNotice && (
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <div className="nexo-accent-tint-border theme-accent-soft theme-accent-text mt-4 flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs">
+            <CheckCircle2 className="theme-accent-text mt-0.5 h-4 w-4 shrink-0" />
             <span>{sentNotice}</span>
           </div>
         )}
 
         {foundUser && (
-          <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+          <div className="theme-elevated-surface theme-border mt-5 rounded-xl border p-4">
             <div className="flex items-center gap-3">
               <UserAvatar
                 name={foundUser.displayName || foundUser.username}
@@ -218,7 +218,7 @@ export function AddContactModal({
                 <p className="truncate font-display text-sm font-bold text-slate-900 dark:text-white">
                   {foundUser.displayName || foundUser.username}
                 </p>
-                <p className="truncate font-mono text-xs text-blue-600 dark:text-blue-400">
+                <p className="theme-accent-text truncate font-mono text-xs">
                   @{foundUser.username}
                 </p>
                 {foundUser.bio?.trim() && (
@@ -232,7 +232,7 @@ export function AddContactModal({
             <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
               {existingRelation?.friendship.status === 'accepted' ? (
                 <>
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                  <span className="theme-accent-text inline-flex items-center gap-1.5 text-xs font-medium">
                     <UserCheck className="h-3.5 w-3.5" />
                     <span>Ya son amigos</span>
                   </span>
@@ -243,7 +243,7 @@ export function AddContactModal({
                         onOpenDm(foundUser);
                         onClose();
                       }}
-                      className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                      className="theme-btn-primary rounded-lg px-3.5 py-2 text-xs font-semibold"
                     >
                       Abrir chat privado
                     </button>
@@ -262,7 +262,7 @@ export function AddContactModal({
                       onGoToPending?.();
                       onClose();
                     }}
-                    className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                    className="theme-btn-primary rounded-lg px-3.5 py-2 text-xs font-semibold"
                   >
                     Ver en Pendientes para aceptar
                   </button>
@@ -276,7 +276,7 @@ export function AddContactModal({
                   type="button"
                   onClick={handleSendRequest}
                   disabled={sending}
-                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                  className="theme-btn-primary inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   {sending ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />

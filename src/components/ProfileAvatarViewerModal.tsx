@@ -114,7 +114,7 @@ export function ProfileAvatarViewerModal({
             onClick={(e) => e.stopPropagation()}
             className="flex flex-col items-center justify-center gap-4 text-center px-4"
           >
-            <div className="flex h-36 w-36 sm:h-44 sm:w-44 items-center justify-center rounded-3xl bg-blue-600 font-display text-4xl sm:text-5xl font-bold text-white shadow-2xl select-none">
+            <div className="theme-accent-solid flex h-36 w-36 sm:h-44 sm:w-44 items-center justify-center rounded-3xl font-display text-4xl sm:text-5xl font-bold text-white shadow-2xl select-none">
               {fallbackInitials}
             </div>
             <div className="max-w-xs space-y-1">
@@ -138,7 +138,7 @@ export function ProfileAvatarViewerModal({
             onClick={(e) => e.stopPropagation()}
             className="flex h-28 w-28 items-center justify-center rounded-full bg-white/5"
           >
-            <Loader2 className="h-7 w-7 animate-spin text-blue-400" />
+            <Loader2 className="theme-accent-text h-7 w-7 animate-spin" />
           </div>
         )}
       </div>

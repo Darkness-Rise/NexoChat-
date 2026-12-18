@@ -51,7 +51,7 @@ type UsernameCheckState =
   | { status: 'error'; message: string };
 
 const INPUT_CLASS =
-  'w-full appearance-none rounded-xl border border-slate-300 bg-slate-100 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]';
+  'theme-input w-full appearance-none rounded-xl px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-400';
 
 const QUICK_INFO_PRESETS = ['Disponible', 'Ocupado', 'En el trabajo', 'Solo mensajes'];
 
@@ -433,10 +433,10 @@ export function ProfileSettingsView({
       role="dialog"
       aria-modal="true"
       aria-label="Ajustes de perfil"
-      className="fixed inset-0 z-50 flex flex-col bg-slate-50 text-slate-900 dark:bg-[#0B101B] dark:text-slate-100"
+      className="nexo-app-surface fixed inset-0 z-50 flex flex-col text-slate-900 dark:text-slate-100"
     >
       {/* Top App Bar */}
-      <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center border-b border-slate-200 bg-white/95 px-2 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95 sm:px-4">
+      <header className="theme-header-surface theme-border sticky top-0 z-20 flex h-14 shrink-0 items-center border-b px-2 sm:px-4">
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
@@ -460,8 +460,8 @@ export function ProfileSettingsView({
             <div className="px-4 pt-4 sm:px-0 sm:pt-0 sm:mb-4 space-y-3">
               <ErrorBanner error={error} onDismiss={() => setError(null)} />
               {savedBanner && (
-                <div className="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <div className="nexo-accent-tint-border theme-accent-soft theme-accent-text flex items-center gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium">
+                  <CheckCircle2 className="theme-accent-text h-4 w-4 shrink-0" />
                   <span>{savedBanner}</span>
                 </div>
               )}
@@ -487,13 +487,13 @@ export function ProfileSettingsView({
                       markResolvedAvatarFailed();
                       setAvatarImgFailed(true);
                     }}
-                    className="h-32 w-32 rounded-full border-2 border-slate-200 bg-slate-200 object-cover transition-transform duration-150 group-hover:scale-[1.02] group-hover:ring-2 group-hover:ring-blue-500/60 dark:border-slate-800 dark:bg-slate-800"
+                    className="theme-border h-32 w-32 rounded-full border-2 bg-slate-200 object-cover transition-transform duration-150 group-hover:scale-[1.02] dark:bg-slate-800"
                   />
                 </button>
               ) : (
                 <div
                   aria-label={`Iniciales de ${profile.displayName || profile.username}`}
-                  className="flex h-32 w-32 items-center justify-center rounded-full bg-blue-600 font-display text-3xl font-bold text-white select-none"
+                  className="theme-accent-solid flex h-32 w-32 items-center justify-center rounded-full font-display text-3xl font-bold text-white select-none"
                 >
                   {getInitials(profile.displayName || profile.username)}
                 </div>
@@ -504,7 +504,8 @@ export function ProfileSettingsView({
                 onClick={() => openFieldEditor('avatar')}
                 aria-label="Cambiar foto de perfil"
                 title="Cambiar foto de perfil"
-                className="absolute bottom-0 right-0 flex h-11 w-11 items-center justify-center rounded-full bg-blue-600 text-white shadow-md ring-4 ring-slate-50 transition-colors hover:bg-blue-700 active:scale-95 dark:ring-[#0B101B] dark:hover:bg-blue-500"
+                style={{ boxShadow: '0 0 0 4px var(--theme-bg-main)' }}
+                className="theme-accent-solid absolute bottom-0 right-0 flex h-11 w-11 items-center justify-center rounded-full text-white transition-transform active:scale-95"
               >
                 <Camera className="h-5 w-5" />
               </button>
@@ -513,7 +514,7 @@ export function ProfileSettingsView({
             <button
               type="button"
               onClick={() => openFieldEditor('avatar')}
-              className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+              className="theme-accent-text theme-hover-accent mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition-colors"
             >
               <Camera className="h-4 w-4" />
               <span>Cambiar foto</span>
@@ -530,7 +531,7 @@ export function ProfileSettingsView({
             {editingField === 'avatar' && (
               <form
                 onSubmit={handleSaveAvatar}
-                className="mt-4 w-full rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+                className="theme-panel-surface theme-border mt-4 w-full rounded-2xl border p-4"
               >
                 <input
                   ref={avatarFileInputRef}
@@ -548,7 +549,7 @@ export function ProfileSettingsView({
                     type="button"
                     onClick={() => avatarFileInputRef.current?.click()}
                     disabled={uploadingAvatar || saving}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                    className="theme-btn-primary inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     {uploadingAvatar ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -604,14 +605,14 @@ export function ProfileSettingsView({
                         setAvatarDraft(profile.avatarUrl || '');
                       }}
                       disabled={saving || uploadingAvatar}
-                      className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                      className="theme-btn-soft min-h-[42px] rounded-xl px-4 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50 dark:text-slate-200 whitespace-nowrap shrink-0"
                     >
                       Cancelar
                     </button>
                     <button
                       type="submit"
                       disabled={saving || uploadingAvatar}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                      className="theme-btn-primary inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                       <span>Guardar foto</span>
@@ -625,12 +626,12 @@ export function ProfileSettingsView({
           {/* 2. WhatsApp-style Clean Settings Rows */}
           <section
             aria-label="Datos del perfil"
-            className="divide-y divide-slate-200 border-y border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900 sm:rounded-2xl sm:border"
+            className="theme-panel-surface theme-border divide-y divide-slate-200 border-y dark:divide-white/10 sm:rounded-2xl sm:border"
           >
             {/* ROW 0: Banner del perfil */}
             <div className="px-4 py-4 sm:px-5">
               <div className="flex items-start gap-4">
-                <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                <div className="theme-elevated-surface mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-600 dark:text-slate-300">
                   <ImagePlus className="h-4 w-4" />
                 </div>
 
@@ -638,7 +639,10 @@ export function ProfileSettingsView({
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     Banner de perfil
                   </p>
-                  <div className="mt-1.5 h-16 w-full max-w-xs rounded-xl overflow-hidden bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 dark:from-blue-700 dark:via-indigo-800 dark:to-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs relative">
+                  <div
+                    style={!profile.bannerUrl?.trim() ? { background: 'var(--theme-gradient)' } : undefined}
+                    className="theme-border mt-1.5 h-16 w-full max-w-xs rounded-xl overflow-hidden border shadow-xs relative"
+                  >
                     {profile.bannerUrl?.trim() ? (
                       <img
                         src={profile.bannerUrl}
@@ -660,12 +664,12 @@ export function ProfileSettingsView({
                     disabled={uploadingBanner || saving}
                     aria-label="Cambiar banner"
                     title="Cambiar banner"
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                    className="theme-btn-soft inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50 dark:text-slate-200 whitespace-nowrap shrink-0"
                   >
                     {uploadingBanner ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" />
+                      <Loader2 className="theme-accent-text h-3.5 w-3.5 animate-spin" />
                     ) : (
-                      <ImagePlus className="h-3.5 w-3.5 text-blue-500" />
+                      <ImagePlus className="theme-accent-text h-3.5 w-3.5" />
                     )}
                     <span>{uploadingBanner ? 'Subiendo...' : 'Cambiar banner'}</span>
                   </button>
@@ -705,7 +709,7 @@ export function ProfileSettingsView({
                   onClick={() => openFieldEditor('displayName')}
                   aria-label="Editar nombre"
                   title="Editar nombre"
-                  className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+                  className="theme-accent-text theme-hover-accent flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl transition-colors"
                 >
                   <Pencil className="h-4 w-4" />
                 </button>
@@ -754,7 +758,7 @@ export function ProfileSettingsView({
                     <button
                       type="submit"
                       disabled={saving || displayNameDraft.trim().length < 2}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                      className="theme-btn-primary inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                       <span>Guardar</span>
@@ -794,7 +798,7 @@ export function ProfileSettingsView({
                   onClick={() => openFieldEditor('bio')}
                   aria-label="Editar info"
                   title="Editar info"
-                  className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+                  className="theme-accent-text theme-hover-accent flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl transition-colors"
                 >
                   <Pencil className="h-4 w-4" />
                 </button>
@@ -835,8 +839,8 @@ export function ProfileSettingsView({
                         onClick={() => setBioDraft(preset)}
                         className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                           bioDraft.trim() === preset
-                            ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                            ? 'nexo-accent-tint-border theme-accent-soft theme-accent-text'
+                            : 'theme-elevated-surface theme-border theme-hover-accent text-slate-600 dark:text-slate-300'
                         }`}
                       >
                         {preset}
@@ -852,14 +856,14 @@ export function ProfileSettingsView({
                         setBioDraft(profile.bio || '');
                       }}
                       disabled={saving}
-                      className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                      className="theme-btn-soft min-h-[42px] rounded-xl px-4 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50 dark:text-slate-200 whitespace-nowrap shrink-0"
                     >
                       Cancelar
                     </button>
                     <button
                       type="submit"
                       disabled={saving}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                      className="theme-btn-primary inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                       <span>Guardar</span>
@@ -880,7 +884,7 @@ export function ProfileSettingsView({
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     Nombre de usuario
                   </p>
-                  <p className="mt-0.5 truncate font-mono text-[15px] font-semibold text-blue-600 dark:text-blue-400">
+                  <p className="theme-accent-text mt-0.5 truncate font-mono text-[15px] font-semibold">
                     @{profile.username}
                   </p>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
@@ -894,12 +898,12 @@ export function ProfileSettingsView({
                     onClick={handleCopyUsername}
                     aria-label="Copiar @usuario"
                     title="Copiar @usuario"
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap"
+                    className="theme-hover-accent inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold text-slate-600 transition-colors dark:text-slate-300 whitespace-nowrap"
                   >
                     {copiedUsername ? (
                       <>
-                        <Check className="h-4 w-4 text-emerald-500" />
-                        <span className="text-emerald-600 dark:text-emerald-400">
+                        <Check className="theme-accent-text h-4 w-4" />
+                        <span className="theme-accent-text">
                           Copiado
                         </span>
                       </>
@@ -916,7 +920,7 @@ export function ProfileSettingsView({
                     onClick={() => openFieldEditor('username')}
                     aria-label="Editar @usuario"
                     title="Editar @usuario"
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+                    className="theme-accent-text theme-hover-accent flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl transition-colors"
                   >
                     <Pencil className="h-4 w-4" />
                   </button>
@@ -956,7 +960,7 @@ export function ProfileSettingsView({
                         <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
                       )}
                       {usernameCheck.status === 'available' && (
-                        <Check className="h-4 w-4 text-emerald-500" />
+                        <Check className="theme-accent-text h-4 w-4" />
                       )}
                       {(usernameCheck.status === 'unavailable' ||
                         usernameCheck.status === 'error') && (
@@ -967,7 +971,7 @@ export function ProfileSettingsView({
                   <p
                     className={`text-xs ${
                       usernameCheck.status === 'available'
-                        ? 'text-emerald-600 dark:text-emerald-400'
+                        ? 'theme-accent-text'
                         : usernameCheck.status === 'unavailable' ||
                             usernameCheck.status === 'error'
                           ? 'text-red-600 dark:text-red-400'
@@ -986,7 +990,7 @@ export function ProfileSettingsView({
                         setUsernameDraft(profile.username || '');
                       }}
                       disabled={saving}
-                      className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                      className="theme-btn-soft min-h-[42px] rounded-xl px-4 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50 dark:text-slate-200 whitespace-nowrap shrink-0"
                     >
                       Cancelar
                     </button>
@@ -997,7 +1001,7 @@ export function ProfileSettingsView({
                         usernameCheck.status === 'unavailable' ||
                         usernameCheck.status === 'checking'
                       }
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                      className="theme-btn-primary inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                       <span>Guardar</span>
@@ -1011,7 +1015,7 @@ export function ProfileSettingsView({
           {/* 3. Cuenta & Cerrar sesión */}
           <section
             aria-label="Cuenta y sesión"
-            className="mt-5 divide-y divide-slate-200 border-y border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900 sm:rounded-2xl sm:border"
+            className="theme-panel-surface theme-border mt-5 divide-y divide-slate-200 border-y dark:divide-white/10 sm:rounded-2xl sm:border"
           >
             <div className="flex items-center gap-4 px-4 py-3.5 sm:px-5">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">

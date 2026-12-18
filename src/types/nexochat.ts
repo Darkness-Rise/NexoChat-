@@ -21,7 +21,6 @@ export interface ServerRow extends Models.Row {
   name: string;
   iconUrl?: string | null;
   ownerId: string;
-  InviteCode?: string;
   inviteCode?: string;
 }
 

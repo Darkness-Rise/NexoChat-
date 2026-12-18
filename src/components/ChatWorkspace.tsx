@@ -12,7 +12,6 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
-  CheckCheck,
   CheckCircle2,
   Clock,
   Copy,
@@ -21,19 +20,15 @@ import {
   KeyRound,
   Loader2,
   Lock,
-  LogOut,
   Megaphone,
   MessageCircle,
-  Moon,
   Pencil,
   Plus,
   RefreshCw,
   Search,
-  Send,
+  Settings,
   Settings2,
-  Smile,
   Sparkles,
-  Sun,
   Trash2,
   UserCheck,
   UserMinus,
@@ -44,12 +39,13 @@ import {
   X,
 } from 'lucide-react';
 import { formatAppwriteError, type FormattedAppwriteError } from '../lib/appwrite';
-import { useResolvedMediaUrl } from '../lib/useResolvedMediaUrl';
+import type { AppSettings } from '../lib/appSettings';
 import {
   acceptFriendRequest,
   buildDmChatId,
   buildLegacyDmChatId,
   buildServerChannelChatId,
+  DEFAULT_MESSAGES_PAGE_SIZE,
   deleteChannel,
   deleteFriendshipRow,
   deleteMessageRow,
@@ -65,7 +61,7 @@ import {
   listAllServerChannelsForServers,
   listChannels,
   listLatestMessagesByChat,
-  listMessagesByChat,
+  listMessagesPageByChat,
   listServerChannels,
   listUserFriendshipsWithProfiles,
   listUserServers,
@@ -74,8 +70,11 @@ import {
   sendFriendRequest,
   sendMessage,
   subscribeToRealtime,
+  updateMessageRow,
+  uploadMedia,
   validateUsernameFormat,
 } from '../services/nexoService';
+import { subscribeTyping, sendTyping, type TypingPayload } from '../services/nexo/typingService';
 import type {
   ActiveConversation,
   ChannelRow,
@@ -90,12 +89,12 @@ import type {
   UserProfileRow,
 } from '../types/nexochat';
 import { AddContactModal } from './AddContactModal';
+import { AppSettingsModal } from './AppSettingsModal';
 import { BrandMark, UserAvatar } from './BrandMark';
 import { CreateChannelModal } from './CreateChannelModal';
 import { CreateServerChannelModal } from './CreateServerChannelModal';
 import { ErrorBanner } from './ErrorBanner';
 import { FriendNoteViewerModal } from './FriendNoteViewerModal';
-import { MessageBannerHeader } from './MessageBannerHeader';
 import { ProfileAvatarViewerModal } from './ProfileAvatarViewerModal';
 import { ProfileSettingsView } from './ProfileSettingsView';
 import { ServerModal } from './ServerModal';
@@ -106,310 +105,39 @@ import {
   StatusViewerModal,
   type StatusUserGroup,
 } from './SocialModals';
+import { ToastStack, type ToastItem, type ToastTone } from './ToastStack';
 import { UserProfileCardModal } from './UserProfileCardModal';
+import { ChatComposer } from './chat/ChatComposer';
+import { ServerAvatarBadge, StatusCircleContent } from './chat/ChatPrimitives';
+import { CurrentUserFooter } from './chat/CurrentUserFooter';
+import { MessageFeed, type ClientMessageMeta } from './chat/MessageFeed';
+import { ServerRail } from './chat/ServerRail';
+import {
+  cleanNameForCompare,
+  composeMessageWithExtras,
+  formatChannelDate,
+  formatUnreadBadge,
+  getLastReadStorageKey,
+  getMessageTimestampMs,
+  getServerInitials,
+  loadLastReadMap,
+  parseMessageContent,
+  saveLastReadMap,
+  type FriendSocialTrayItem,
+  type FriendsTab,
+  type HomeTab,
+  type LastReadMap,
+  type ReplyQuote,
+  type WorkspaceScope,
+} from './chat/chatHelpers';
 
 interface ChatWorkspaceProps {
   accountUser: Models.User<Models.Preferences>;
   profile: UserProfileRow;
   onProfileUpdated: (profile: UserProfileRow) => void;
   onSignOut: () => void;
-  isDark: boolean;
-  onToggleTheme: () => void;
-}
-
-type HomeTab = 'chats' | 'channels';
-type FriendsTab = 'all' | 'pending' | 'add';
-type WorkspaceScope =
-  | { mode: 'home'; tab: HomeTab }
-  | { mode: 'server'; serverId: string };
-
-type FriendSocialTrayItem =
-  | {
-      kind: 'status';
-      user: UserProfileRow;
-      statuses: SocialRow[];
-      latestAt: number;
-    }
-  | {
-      kind: 'note';
-      user: UserProfileRow;
-      note: SocialRow;
-      latestAt: number;
-    };
-
-const QUICK_EMOJIS = ['👋', '🔥', '😂', '❤️', '🎉', '👍', '🚀', '☕', '🎮', '🎧', '✨', '🙌'];
-
-function formatMessageTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString('es-ES', {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
-function formatMessageDay(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  const today = new Date();
-  const isToday =
-    date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate();
-
-  if (isToday) return 'Hoy';
-  return date.toLocaleDateString('es-ES', {
-    day: 'numeric',
-    month: 'short',
-    year: date.getFullYear() !== today.getFullYear() ? 'numeric' : undefined,
-  });
-}
-
-function formatChannelDate(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleDateString('es-ES', {
-    day: '2-digit',
-    month: 'short',
-  });
-}
-
-function cleanNameForCompare(val?: string | null): string {
-  if (!val) return '';
-  return val.replace(/^@+/, '').trim().toLowerCase();
-}
-
-function resolveSenderNameDisplay(
-  senderProfile?: UserProfileRow | null,
-  fallbackUsername?: string
-): {
-  displayName: string;
-  username: string;
-} {
-  const rawUsername = (senderProfile?.username || fallbackUsername || '')
-    .replace(/^@+/, '')
-    .trim();
-  const rawDisplayName = senderProfile?.displayName?.trim() || null;
-
-  return {
-    displayName: rawDisplayName || rawUsername || 'Usuario',
-    username: rawUsername || 'usuario',
-  };
-}
-
-function getServerInitials(name: string): string {
-  const clean = name.trim();
-  if (!clean) return 'SV';
-  const words = clean.split(/\s+/).filter(Boolean);
-  if (words.length >= 2) {
-    return `${words[0][0]}${words[1][0]}`.toUpperCase();
-  }
-  return clean.slice(0, 2).toUpperCase();
-}
-
-type LastReadMap = Record<string, number>;
-
-function getLastReadStorageKey(userId: string): string {
-  return `nexochat_last_read_${userId}`;
-}
-
-function loadLastReadMap(userId: string): LastReadMap {
-  if (!userId || typeof window === 'undefined') return {};
-  try {
-    const raw = window.localStorage.getItem(getLastReadStorageKey(userId));
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {};
-    }
-    const clean: LastReadMap = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-        clean[k] = v;
-      }
-    }
-    return clean;
-  } catch {
-    return {};
-  }
-}
-
-function saveLastReadMap(userId: string, map: LastReadMap): void {
-  if (!userId || typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(
-      getLastReadStorageKey(userId),
-      JSON.stringify(map)
-    );
-  } catch {
-    // Ignore storage quota or private mode restrictions
-  }
-}
-
-function getMessageTimestampMs(
-  row: Pick<MessageRow, 'createdAt' | '$createdAt'>
-): number {
-  const iso = row.createdAt || row.$createdAt;
-  if (!iso) return 0;
-  const ms = new Date(iso).getTime();
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-function formatUnreadBadge(count: number): string {
-  return count > 99 ? '99+' : String(count);
-}
-
-function ServerRailButton({
-  server,
-  isActive,
-  unreadCount = 0,
-  onClick,
-  onViewIcon,
-}: {
-  server: ServerRow;
-  isActive: boolean;
-  unreadCount?: number;
-  onClick: () => void;
-  onViewIcon?: (server: ServerRow) => void;
-}) {
-  const { src: resolvedIconSrc, markFailed: markIconFailed } =
-    useResolvedMediaUrl(server.iconUrl);
-
-  return (
-    <div className="relative flex w-full items-center justify-center">
-      <span
-        aria-hidden="true"
-        className={`absolute left-0 rounded-r-full bg-white transition-all duration-150 ${
-          isActive
-            ? 'h-8 w-1 opacity-100'
-            : unreadCount > 0
-              ? 'h-2.5 w-1 opacity-100'
-              : 'h-0 w-1 opacity-0'
-        }`}
-      />
-      <div className="relative">
-        <button
-          type="button"
-          onClick={onClick}
-          onContextMenu={(e) => {
-            if (onViewIcon) {
-              e.preventDefault();
-              onViewIcon(server);
-            }
-          }}
-          title={
-            unreadCount > 0
-              ? `${server.name} (${unreadCount} sin leer) · Clic derecho para ver icono`
-              : `${server.name} · Clic derecho para ver icono`
-          }
-          aria-label={
-            unreadCount > 0
-              ? `Servidor ${server.name}, ${unreadCount} mensajes sin leer`
-              : `Servidor ${server.name}`
-          }
-          className={`flex h-11 w-11 items-center justify-center overflow-hidden font-display text-xs font-bold transition-all duration-150 ${
-            isActive
-              ? 'rounded-xl bg-blue-600 text-white ring-2 ring-blue-400/40'
-              : 'rounded-2xl bg-slate-800 text-slate-200 hover:rounded-xl hover:bg-blue-600 hover:text-white'
-          }`}
-        >
-          {resolvedIconSrc ? (
-            <img
-              src={resolvedIconSrc}
-              alt={server.name}
-              referrerPolicy="no-referrer"
-              onError={markIconFailed}
-              className="h-full w-full object-cover"
-            />
-          ) : (
-            <span>{getServerInitials(server.name)}</span>
-          )}
-        </button>
-        {unreadCount > 0 && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute -bottom-1 -right-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-bold tabular-nums text-white ring-2 ring-slate-900 dark:ring-[#070B13]"
-          >
-            {formatUnreadBadge(unreadCount)}
-          </span>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function ServerAvatarBadge({
-  server,
-  className = 'h-9 w-9 text-xs rounded-xl',
-}: {
-  server: ServerRow;
-  className?: string;
-}) {
-  const { src: resolvedIconSrc, markFailed: markIconFailed } =
-    useResolvedMediaUrl(server.iconUrl);
-
-  return (
-    <div
-      className={`relative flex shrink-0 items-center justify-center overflow-hidden bg-slate-800 font-display font-bold text-white shadow-xs ring-1 ring-slate-700/50 ${className}`}
-    >
-      {resolvedIconSrc ? (
-        <img
-          src={resolvedIconSrc}
-          alt={server.name}
-          referrerPolicy="no-referrer"
-          onError={markIconFailed}
-          className="h-full w-full object-cover"
-        />
-      ) : (
-        <span>{getServerInitials(server.name)}</span>
-      )}
-    </div>
-  );
-}
-
-function StatusCircleContent({
-  user,
-  latestStatus,
-}: {
-  user: UserProfileRow;
-  latestStatus: SocialRow | null;
-}) {
-  const { src: resolvedStatusSrc, markFailed: markStatusFailed } =
-    useResolvedMediaUrl(latestStatus?.mediaUrl);
-
-  if (latestStatus) {
-    if (resolvedStatusSrc) {
-      return (
-        <img
-          src={resolvedStatusSrc}
-          alt={latestStatus.content || 'Estado activo'}
-          referrerPolicy="no-referrer"
-          onError={markStatusFailed}
-          className="h-full w-full object-cover"
-        />
-      );
-    }
-
-    return (
-      <div
-        className="flex h-full w-full items-center justify-center p-1.5 text-center select-none"
-        style={{ backgroundColor: latestStatus.bgColor || '#1e3a8a' }}
-      >
-        <span className="line-clamp-2 break-words text-[8.5px] font-semibold leading-[1.15] text-white">
-          {latestStatus.content?.trim() || 'Estado'}
-        </span>
-      </div>
-    );
-  }
-
-  return (
-    <UserAvatar
-      name={user.displayName || user.username}
-      avatarUrl={user.avatarUrl}
-      size="fill"
-      rounded="full"
-    />
-  );
+  appSettings: AppSettings;
+  onUpdateAppSettings: (patch: Partial<AppSettings>) => void;
 }
 
 export function ChatWorkspace({
@@ -417,8 +145,8 @@ export function ChatWorkspace({
   profile,
   onProfileUpdated,
   onSignOut,
-  isDark,
-  onToggleTheme,
+  appSettings,
+  onUpdateAppSettings,
 }: ChatWorkspaceProps) {
   const [workspaceScope, setWorkspaceScope] = useState<WorkspaceScope>({
     mode: 'home',
@@ -434,6 +162,7 @@ export function ChatWorkspace({
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [creatingServerChannel, setCreatingServerChannel] = useState(false);
   const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
+  const [appSettingsOpen, setAppSettingsOpen] = useState(false);
   const [viewingServerForIcon, setViewingServerForIcon] =
     useState<ServerRow | null>(null);
   const [editingProfile, setEditingProfile] = useState(false);
@@ -488,7 +217,7 @@ export function ChatWorkspace({
   const [addFriendError, setAddFriendError] =
     useState<FormattedAppwriteError | null>(null);
 
-  // Discord-style Unread tracking backed by localStorage (nexochat_last_read_${uid})
+  const OFFLINE_QUEUE_STORAGE_KEY = 'nexochat_offline_message_queue_v1';
   const [unreadCountsByThread, setUnreadCountsByThread] = useState<
     Record<string, number>
   >({});
@@ -518,16 +247,69 @@ export function ChatWorkspace({
 
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Messages (Mensajes)
+  // Messages (Mensajes) with cursor pagination
   const [messages, setMessages] = useState<MessageRow[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [messagesError, setMessagesError] =
     useState<FormattedAppwriteError | null>(null);
+  const [messagesHasMore, setMessagesHasMore] = useState(false);
+  const [messagesCursor, setMessagesCursor] = useState<string | null>(null);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
   const [composerText, setComposerText] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<FormattedAppwriteError | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [savingEditId, setSavingEditId] = useState<string | null>(null);
+  const [replyTo, setReplyTo] = useState<ReplyQuote | null>(null);
+  const [pendingImageFile, setPendingImageFile] = useState<File | null>(null);
+  const [pendingImagePreview, setPendingImagePreview] = useState<string | null>(
+    null
+  );
+  const [pendingImageName, setPendingImageName] = useState<string | null>(null);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [inChatSearchOpen, setInChatSearchOpen] = useState(false);
+  const [inChatSearchQuery, setInChatSearchQuery] = useState('');
+  const [unreadBelowCount, setUnreadBelowCount] = useState(0);
+  const [clientMessageMeta, setClientMessageMeta] = useState<
+    Record<string, ClientMessageMeta>
+  >({});
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [typingUsers, setTypingUsers] = useState<Map<string, string>>(new Map());
+
+  // Centralized timer & lifecycle refs for guaranteed cleanup on unmount/switch
+  const isMountedRef = useRef(true);
+  const socialExpiryIntervalRef = useRef<number | null>(null);
+  const unreadSyncTimeoutRef = useRef<number | null>(null);
+  const pollingIntervalRef = useRef<number | null>(null);
+  const copyUsernameTimeoutRef = useRef<number | null>(null);
+  const copyInviteTimeoutRef = useRef<number | null>(null);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingImagePreviewRef = useRef<string | null>(null);
+  pendingImagePreviewRef.current = pendingImagePreview;
+  const lastTypingSentRef = useRef<number>(0);
+  const typingStopTimeoutRef = useRef<number | null>(null);
+  const typingCleanIntervalRef = useRef<number | null>(null);
+  const failedPayloadsRef = useRef<
+    Map<
+      string,
+      {
+        chatId: string;
+        type: ActiveConversation['type'];
+        receiverId?: string;
+        rawBody: string;
+        reply: ReplyQuote | null;
+        imageFile: File | null;
+      }
+    >
+  >(new Map());
+  const skipNextAutoScrollRef = useRef(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const prevLastMsgIdRef = useRef<string | null>(null);
+  const prevChatIdForScrollRef = useRef<string | null>(null);
 
   // Realtime WebSocket state
   const [realtimeStatus, setRealtimeStatus] =
@@ -617,6 +399,63 @@ export function ChatWorkspace({
     setUnreadCountsByThread({});
   }, [profile.uid]);
 
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (tone: ToastTone, message: string, durationMs = 3400) => {
+      const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-3), { id, tone, message }]);
+      const timer = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        if (isMountedRef.current) {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        }
+      }, durationMs);
+      toastTimersRef.current.set(id, timer);
+    },
+    []
+  );
+
+  const clearPendingImage = useCallback(() => {
+    if (pendingImagePreviewRef.current) {
+      try {
+        URL.revokeObjectURL(pendingImagePreviewRef.current);
+      } catch {
+        // Ignore revoke errors
+      }
+      pendingImagePreviewRef.current = null;
+    }
+    setPendingImageFile(null);
+    setPendingImagePreview(null);
+    setPendingImageName(null);
+  }, []);
+
+  const handleScrollFeed = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 120;
+    isNearBottomRef.current = nearBottom;
+    if (nearBottom) {
+      setUnreadBelowCount(0);
+    }
+  }, []);
+
+  const handleJumpToBottom = useCallback(() => {
+    isNearBottomRef.current = true;
+    setUnreadBelowCount(0);
+    messagesEndRef.current?.scrollIntoView({
+      behavior: appSettings.reduceMotion ? 'auto' : 'smooth',
+    });
+  }, [appSettings.reduceMotion]);
+
   const recomputeUnreadCounts = useCallback(() => {
     const next: Record<string, number> = {};
     for (const [threadKey, msgMap] of Object.entries(
@@ -656,6 +495,19 @@ export function ChatWorkspace({
     },
     [profile.uid, recomputeUnreadCounts]
   );
+
+  const handleClearLocalReadCache = useCallback(() => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(getLastReadStorageKey(profile.uid));
+      }
+    } catch {
+      // Ignore storage failures
+    }
+    lastReadMapRef.current = {};
+    unreadMsgsByThreadRef.current = {};
+    recomputeUnreadCounts();
+  }, [profile.uid, recomputeUnreadCounts]);
 
   const acceptedFriendships = useMemo(
     () => friendships.filter((f) => f.friendship.status === 'accepted'),
@@ -801,7 +653,11 @@ export function ChatWorkspace({
           statuses,
           latestAt,
         });
-      } else if (note && note.content?.trim()) {
+      } else if (
+        appSettings.showFriendNotesInStatusRow &&
+        note &&
+        note.content?.trim()
+      ) {
         const latestAt = new Date(note.$createdAt || 0).getTime();
         items.push({
           kind: 'note',
@@ -829,6 +685,7 @@ export function ChatWorkspace({
     statusesByUserId,
     notesByUserId,
     viewedStatusIds,
+    appSettings.showFriendNotesInStatusRow,
   ]);
 
   const friendStatusUsers = useMemo(() => {
@@ -1042,42 +899,114 @@ export function ChatWorkspace({
     [setServerChannelsForServer]
   );
 
+  const mergeUniqueMessages = useCallback(
+    (existing: MessageRow[], incoming: MessageRow[]): MessageRow[] => {
+      const byId = new Map<string, MessageRow>();
+      for (const row of existing) {
+        byId.set(row.$id, row);
+      }
+      for (const row of incoming) {
+        byId.set(row.$id, row);
+      }
+      return Array.from(byId.values()).sort((a, b) => {
+        const tA = new Date(a.$createdAt || a.createdAt).getTime();
+        const tB = new Date(b.$createdAt || b.createdAt).getTime();
+        return tA - tB;
+      });
+    },
+    []
+  );
+
   const loadMessages = useCallback(
     async (chatId: string, legacyChatId?: string, silent = false) => {
       if (!silent) {
         setMessagesLoading(true);
         setMessagesError(null);
+        setMessagesHasMore(false);
+        setMessagesCursor(null);
       }
       try {
-        const rows = await listMessagesByChat(chatId, legacyChatId);
-        if (activeChatIdRef.current === chatId) {
+        const page = await listMessagesPageByChat({
+          chatId,
+          legacyChatId,
+          limit: DEFAULT_MESSAGES_PAGE_SIZE,
+        });
+        if (!isMountedRef.current || activeChatIdRef.current !== chatId) return;
+
+        if (silent) {
           setMessages((prev) => {
+            const merged = mergeUniqueMessages(prev, page.messages);
             if (
-              prev.length === rows.length &&
+              prev.length === merged.length &&
               prev.every(
                 (m, idx) =>
-                  m.$id === rows[idx].$id && m.$updatedAt === rows[idx].$updatedAt
+                  m.$id === merged[idx].$id &&
+                  m.$updatedAt === merged[idx].$updatedAt
               )
             ) {
               return prev;
             }
-            return rows;
+            return merged;
           });
+        } else {
+          setMessages(page.messages);
+          setMessagesHasMore(page.hasMore);
+          setMessagesCursor(page.nextCursor);
         }
       } catch (err) {
-        if (!silent && activeChatIdRef.current === chatId) {
+        if (!silent && isMountedRef.current && activeChatIdRef.current === chatId) {
           setMessagesError(
             formatAppwriteError(err, 'No se pudieron cargar los mensajes')
           );
         }
       } finally {
-        if (!silent && activeChatIdRef.current === chatId) {
+        if (!silent && isMountedRef.current && activeChatIdRef.current === chatId) {
           setMessagesLoading(false);
         }
       }
     },
-    []
+    [mergeUniqueMessages]
   );
+
+  const loadOlderMessages = useCallback(async () => {
+    const chatId = activeChatIdRef.current;
+    if (!chatId || !messagesHasMore || !messagesCursor || loadingOlderMessages) {
+      return;
+    }
+
+    setLoadingOlderMessages(true);
+    setMessagesError(null);
+    skipNextAutoScrollRef.current = true;
+    try {
+      const page = await listMessagesPageByChat({
+        chatId,
+        legacyChatId: activeLegacyDmIdRef.current,
+        limit: DEFAULT_MESSAGES_PAGE_SIZE,
+        cursorAfter: messagesCursor,
+      });
+      if (!isMountedRef.current || activeChatIdRef.current !== chatId) return;
+
+      setMessages((prev) => mergeUniqueMessages(page.messages, prev));
+      setMessagesHasMore(page.hasMore);
+      setMessagesCursor(page.nextCursor);
+    } catch (err) {
+      skipNextAutoScrollRef.current = false;
+      if (isMountedRef.current && activeChatIdRef.current === chatId) {
+        setMessagesError(
+          formatAppwriteError(err, 'No se pudieron cargar mensajes anteriores')
+        );
+      }
+    } finally {
+      if (isMountedRef.current && activeChatIdRef.current === chatId) {
+        setLoadingOlderMessages(false);
+      }
+    }
+  }, [
+    messagesHasMore,
+    messagesCursor,
+    loadingOlderMessages,
+    mergeUniqueMessages,
+  ]);
 
   const syncUnreadMessages = useCallback(async () => {
     const targets: Array<{
@@ -1187,13 +1116,172 @@ export function ChatWorkspace({
     loadSocialRows();
   }, [loadSocialRows]);
 
+  // Load any offline failed message payloads from localStorage on mount
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Array<{
+        tempId: string;
+        chatId: string;
+        type: ActiveConversation['type'];
+        receiverId?: string;
+        rawBody: string;
+        reply: ReplyQuote | null;
+      }>;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const restoredMeta: Record<string, ClientMessageMeta> = {};
+        const restoredRows: MessageRow[] = [];
+        const nowIso = new Date().toISOString();
+
+        for (const item of parsed) {
+          failedPayloadsRef.current.set(item.tempId, {
+            chatId: item.chatId,
+            type: item.type,
+            receiverId: item.receiverId,
+            rawBody: item.rawBody,
+            reply: item.reply,
+            imageFile: null,
+          });
+          restoredMeta[item.tempId] = {
+            status: 'failed',
+            error: 'Guardado offline. Toca Reintentar cuando tengas conexión.',
+          };
+          const previewText = composeMessageWithExtras({
+            text: item.rawBody,
+            reply: item.reply,
+            imageUrl: null,
+          });
+          restoredRows.push({
+            $id: item.tempId,
+            $sequence: '0',
+            $tableId: '',
+            $databaseId: '',
+            $createdAt: nowIso,
+            $updatedAt: nowIso,
+            $permissions: [],
+            chatId: item.chatId,
+            senderId: profile.uid,
+            senderUsername: profile.username,
+            text: previewText || item.rawBody,
+            createdAt: nowIso,
+          });
+        }
+
+        setClientMessageMeta((prev) => ({ ...prev, ...restoredMeta }));
+        setMessages((prev) => [...prev, ...restoredRows]);
+        pushToast('info', 'Se recuperaron mensajes pendientes de envío offline.');
+      }
+    } catch {
+      // Ignore parse failure
+    }
+  }, [profile.uid, pushToast]);
+
+  // Sync offline queue to localStorage whenever failed payloads change
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const serializable = Array.from(failedPayloadsRef.current.entries()).map(
+        ([tempId, val]) => ({
+          tempId,
+          chatId: val.chatId,
+          type: val.type,
+          receiverId: val.receiverId,
+          rawBody: val.rawBody,
+          reply: val.reply,
+        })
+      );
+      if (serializable.length > 0) {
+        window.localStorage.setItem(
+          OFFLINE_QUEUE_STORAGE_KEY,
+          JSON.stringify(serializable)
+        );
+      } else {
+        window.localStorage.removeItem(OFFLINE_QUEUE_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore quota restrictions
+    }
+  }, [clientMessageMeta]);
+
+  // Auto-retry offline queue when network comes back online
+  useEffect(() => {
+    const handleOnline = () => {
+      pushToast('success', 'Conexión restablecida. Reintentando envíos pendientes...');
+      for (const tempId of failedPayloadsRef.current.keys()) {
+        const msg = messages.find((m) => m.$id === tempId);
+        if (msg) {
+          handleRetryMessage(msg);
+        }
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [messages]);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (socialExpiryIntervalRef.current !== null) {
+        window.clearInterval(socialExpiryIntervalRef.current);
+        socialExpiryIntervalRef.current = null;
+      }
+      if (unreadSyncTimeoutRef.current !== null) {
+        window.clearTimeout(unreadSyncTimeoutRef.current);
+        unreadSyncTimeoutRef.current = null;
+      }
+      if (pollingIntervalRef.current !== null) {
+        window.clearInterval(pollingIntervalRef.current);
+        pollingIntervalRef.current = null;
+      }
+      if (copyUsernameTimeoutRef.current !== null) {
+        window.clearTimeout(copyUsernameTimeoutRef.current);
+        copyUsernameTimeoutRef.current = null;
+      }
+      if (copyInviteTimeoutRef.current !== null) {
+        window.clearTimeout(copyInviteTimeoutRef.current);
+        copyInviteTimeoutRef.current = null;
+      }
+      for (const timer of toastTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      toastTimersRef.current.clear();
+      if (typingStopTimeoutRef.current !== null) {
+        window.clearTimeout(typingStopTimeoutRef.current);
+        typingStopTimeoutRef.current = null;
+      }
+      if (typingCleanIntervalRef.current !== null) {
+        window.clearInterval(typingCleanIntervalRef.current);
+        typingCleanIntervalRef.current = null;
+      }
+      if (pendingImagePreviewRef.current) {
+        try {
+          URL.revokeObjectURL(pendingImagePreviewRef.current);
+        } catch {
+          // Ignore revoke errors
+        }
+        pendingImagePreviewRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (socialExpiryIntervalRef.current !== null) {
+      window.clearInterval(socialExpiryIntervalRef.current);
+    }
+    socialExpiryIntervalRef.current = window.setInterval(() => {
+      if (!isMountedRef.current) return;
       const now = Date.now();
       setSocialNowMs(now);
       setSocialRows((prev) => prev.filter((r) => isSocialRowActive(r, now)));
     }, 60000);
-    return () => window.clearInterval(timer);
+    return () => {
+      if (socialExpiryIntervalRef.current !== null) {
+        window.clearInterval(socialExpiryIntervalRef.current);
+        socialExpiryIntervalRef.current = null;
+      }
+    };
   }, []);
 
   const syncTargetsSignature = useMemo(() => {
@@ -1209,23 +1297,137 @@ export function ChatWorkspace({
   }, [profile.uid, acceptedFriendships, allServerChannels]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    if (unreadSyncTimeoutRef.current !== null) {
+      window.clearTimeout(unreadSyncTimeoutRef.current);
+    }
+    unreadSyncTimeoutRef.current = window.setTimeout(() => {
+      unreadSyncTimeoutRef.current = null;
+      if (!isMountedRef.current) return;
       syncUnreadMessages();
     }, 150);
-    return () => window.clearTimeout(timer);
+    return () => {
+      if (unreadSyncTimeoutRef.current !== null) {
+        window.clearTimeout(unreadSyncTimeoutRef.current);
+        unreadSyncTimeoutRef.current = null;
+      }
+    };
   }, [syncTargetsSignature, syncUnreadMessages]);
 
   useEffect(() => {
     setSendError(null);
     setEmojiOpen(false);
+    setLoadingOlderMessages(false);
+    setEditingId(null);
+    setSavingEditId(null);
+    setReplyTo(null);
+    setInChatSearchOpen(false);
+    setInChatSearchQuery('');
+    setUnreadBelowCount(0);
+    setClientMessageMeta({});
+    setTypingUsers(new Map());
+    failedPayloadsRef.current.clear();
+    clearPendingImage();
+    if (typingStopTimeoutRef.current !== null) {
+      window.clearTimeout(typingStopTimeoutRef.current);
+      typingStopTimeoutRef.current = null;
+    }
+    skipNextAutoScrollRef.current = false;
+    isNearBottomRef.current = true;
+    prevLastMsgIdRef.current = null;
+    if (copyInviteTimeoutRef.current !== null) {
+      window.clearTimeout(copyInviteTimeoutRef.current);
+      copyInviteTimeoutRef.current = null;
+    }
     if (activeChatId) {
       loadMessages(activeChatId, activeLegacyDmId);
     } else {
       setMessages([]);
+      setMessagesHasMore(false);
+      setMessagesCursor(null);
       setMessagesLoading(false);
       setMessagesError(null);
     }
-  }, [activeChatId, activeLegacyDmId, loadMessages]);
+  }, [activeChatId, activeLegacyDmId, loadMessages, clearPendingImage]);
+
+  // Typing subscription for active conversation scope ('dm' | 'channel')
+  useEffect(() => {
+    setTypingUsers(new Map());
+    if (!activeConversation) return;
+
+    const scope: 'dm' | 'channel' =
+      activeConversation.type === 'dm' ? 'dm' : 'channel';
+    const targetId =
+      activeConversation.type === 'dm'
+        ? activeConversation.peer.uid
+        : activeConversation.type === 'channel'
+          ? activeConversation.channel.$id
+          : activeConversation.channel.$id;
+
+    const unsubscribe = subscribeTyping(
+      scope,
+      targetId,
+      (payload: TypingPayload) => {
+        if (!isMountedRef.current) return;
+        if (payload.userId === profile.uid) return;
+
+        setTypingUsers((prev) => {
+          const next = new Map(prev);
+          if (payload.isTyping) {
+            next.set(payload.userId, payload.username || 'usuario');
+          } else {
+            next.delete(payload.userId);
+          }
+          return next;
+        });
+      }
+    );
+
+    // Periodic cleanup of stale typing users (>6s)
+    typingCleanIntervalRef.current = window.setInterval(() => {
+      setTypingUsers((prev) => {
+        if (prev.size === 0) return prev;
+        // if no recent update, clear
+        return new Map();
+      });
+    }, 6000);
+
+    return () => {
+      unsubscribe();
+      if (typingCleanIntervalRef.current !== null) {
+        window.clearInterval(typingCleanIntervalRef.current);
+        typingCleanIntervalRef.current = null;
+      }
+      sendTyping(scope, targetId, profile.uid, profile.username, false);
+    };
+  }, [activeConversation, profile.uid, profile.username]);
+
+  const handleComposerTextChange = (val: string) => {
+    setComposerText(val);
+
+    if (!activeConversation) return;
+    const scope: 'dm' | 'channel' =
+      activeConversation.type === 'dm' ? 'dm' : 'channel';
+    const targetId =
+      activeConversation.type === 'dm'
+        ? activeConversation.peer.uid
+        : activeConversation.type === 'channel'
+          ? activeConversation.channel.$id
+          : activeConversation.channel.$id;
+
+    const now = Date.now();
+    if (now - lastTypingSentRef.current > 2200) {
+      lastTypingSentRef.current = now;
+      sendTyping(scope, targetId, profile.uid, profile.username, true);
+    }
+
+    if (typingStopTimeoutRef.current !== null) {
+      window.clearTimeout(typingStopTimeoutRef.current);
+    }
+    typingStopTimeoutRef.current = window.setTimeout(() => {
+      typingStopTimeoutRef.current = null;
+      sendTyping(scope, targetId, profile.uid, profile.username, false);
+    }, 3500);
+  };
 
   // Mark active thread as read in localStorage when entering it or receiving messages while open on screen
   useEffect(() => {
@@ -1605,12 +1807,16 @@ export function ChatWorkspace({
 
   // Silent polling fallback when WebSocket Realtime is unavailable
   useEffect(() => {
+    if (pollingIntervalRef.current !== null) {
+      window.clearInterval(pollingIntervalRef.current);
+      pollingIntervalRef.current = null;
+    }
     if (realtimeStatus !== 'error' && realtimeStatus !== 'disconnected') {
       return;
     }
     let tick = 0;
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
+    pollingIntervalRef.current = window.setInterval(() => {
+      if (!isMountedRef.current || document.visibilityState !== 'visible') return;
       tick += 1;
 
       if (activeChatIdRef.current) {
@@ -1623,10 +1829,14 @@ export function ChatWorkspace({
 
       if (tick % 3 === 0) {
         listUserFriendshipsWithProfiles(profile.uid)
-          .then((list) => setFriendships(list))
+          .then((list) => {
+            if (isMountedRef.current) setFriendships(list);
+          })
           .catch(() => {});
         listChannels()
-          .then((list) => setChannels(list))
+          .then((list) => {
+            if (isMountedRef.current) setChannels(list);
+          })
           .catch(() => {});
         loadServers();
         loadSocialRows();
@@ -1635,7 +1845,10 @@ export function ChatWorkspace({
     }, 4000);
 
     return () => {
-      window.clearInterval(intervalId);
+      if (pollingIntervalRef.current !== null) {
+        window.clearInterval(pollingIntervalRef.current);
+        pollingIntervalRef.current = null;
+      }
     };
   }, [
     realtimeStatus,
@@ -1647,29 +1860,92 @@ export function ChatWorkspace({
   ]);
 
   useEffect(() => {
-    if (!messagesLoading && activeChatId) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (messagesLoading || !activeChatId) return;
+
+    if (skipNextAutoScrollRef.current) {
+      skipNextAutoScrollRef.current = false;
+      return;
     }
-  }, [messages.length, messagesLoading, activeChatId]);
+
+    const lastMsg = messages.length > 0 ? messages[messages.length - 1] : null;
+    const isChatSwitch = prevChatIdForScrollRef.current !== activeChatId;
+
+    if (isChatSwitch) {
+      prevChatIdForScrollRef.current = activeChatId;
+      prevLastMsgIdRef.current = lastMsg?.$id ?? null;
+      isNearBottomRef.current = true;
+      setUnreadBelowCount(0);
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+      return;
+    }
+
+    if (!lastMsg || lastMsg.$id === prevLastMsgIdRef.current) {
+      return;
+    }
+
+    prevLastMsgIdRef.current = lastMsg.$id;
+
+    if (inChatSearchQuery.trim()) {
+      return;
+    }
+
+    if (isNearBottomRef.current || lastMsg.senderId === profile.uid) {
+      setUnreadBelowCount(0);
+      messagesEndRef.current?.scrollIntoView({
+        behavior: appSettings.reduceMotion ? 'auto' : 'smooth',
+      });
+    } else {
+      setUnreadBelowCount((prev) => prev + 1);
+    }
+  }, [
+    messages,
+    messagesLoading,
+    activeChatId,
+    inChatSearchQuery,
+    appSettings.reduceMotion,
+    profile.uid,
+  ]);
 
   const handleCopyMyUsername = async () => {
     const handle = `@${profile.username}`;
+    if (copyUsernameTimeoutRef.current !== null) {
+      window.clearTimeout(copyUsernameTimeoutRef.current);
+      copyUsernameTimeoutRef.current = null;
+    }
     try {
       await navigator.clipboard.writeText(handle);
+      if (!isMountedRef.current) return;
       setCopiedUsername(true);
-      window.setTimeout(() => setCopiedUsername(false), 2000);
+      pushToast('success', `Usuario ${handle} copiado al portapapeles.`);
+      copyUsernameTimeoutRef.current = window.setTimeout(() => {
+        copyUsernameTimeoutRef.current = null;
+        if (isMountedRef.current) setCopiedUsername(false);
+      }, 2000);
     } catch {
+      if (!isMountedRef.current) return;
       setCopiedUsername(false);
+      pushToast('error', 'No se pudo copiar tu usuario.');
     }
   };
 
   const handleCopyInviteCode = async (code: string) => {
+    if (copyInviteTimeoutRef.current !== null) {
+      window.clearTimeout(copyInviteTimeoutRef.current);
+      copyInviteTimeoutRef.current = null;
+    }
     try {
       await navigator.clipboard.writeText(code);
+      if (!isMountedRef.current) return;
       setCopiedInvite(true);
-      window.setTimeout(() => setCopiedInvite(false), 2000);
+      pushToast('success', 'Código de invitación copiado.');
+      copyInviteTimeoutRef.current = window.setTimeout(() => {
+        copyInviteTimeoutRef.current = null;
+        if (isMountedRef.current) setCopiedInvite(false);
+      }, 2000);
     } catch {
+      if (!isMountedRef.current) return;
       setCopiedInvite(false);
+      pushToast('error', 'No se pudo copiar el código de invitación.');
     }
   };
 
@@ -1682,6 +1958,10 @@ export function ChatWorkspace({
   };
 
   const handleSelectServer = (membership: ServerMembership) => {
+    if (copyInviteTimeoutRef.current !== null) {
+      window.clearTimeout(copyInviteTimeoutRef.current);
+      copyInviteTimeoutRef.current = null;
+    }
     setWorkspaceScope({ mode: 'server', serverId: membership.server.$id });
     setCopiedInvite(false);
     setMobileShowChat(false);
@@ -1750,8 +2030,14 @@ export function ChatWorkspace({
         $sequence: '0',
         $tableId: '',
         $databaseId: '',
-        $createdAt: (target as any).$createdAt || '',
-        $updatedAt: (target as any).$updatedAt || '',
+        $createdAt:
+          '$createdAt' in target && typeof target.$createdAt === 'string'
+            ? target.$createdAt
+            : '',
+        $updatedAt:
+          '$updatedAt' in target && typeof target.$updatedAt === 'string'
+            ? target.$updatedAt
+            : '',
         $permissions: [],
         uid: target.uid,
         username: target.username || 'usuario',
@@ -2002,9 +2288,139 @@ export function ChatWorkspace({
     activeConversation?.type !== 'dm' ||
     activeDmRelation?.friendship.status === 'accepted';
 
+  const visibleMessages = useMemo(() => {
+    const q = inChatSearchQuery.trim().toLowerCase();
+    if (!q) return messages;
+    return messages.filter((m) => {
+      const parsed = parseMessageContent(m.text);
+      const bodyMatch = parsed.body.toLowerCase().includes(q);
+      const replyMatch =
+        parsed.reply?.snippet.toLowerCase().includes(q) ||
+        parsed.reply?.username.toLowerCase().includes(q) ||
+        false;
+      const senderMatch = m.senderUsername.toLowerCase().includes(q);
+      return bodyMatch || replyMatch || senderMatch;
+    });
+  }, [messages, inChatSearchQuery]);
+
+  const handleSelectImageFile = (file: File) => {
+    if (!file.type || !file.type.startsWith('image/')) {
+      pushToast('error', 'Solo se permiten imágenes (PNG, JPG, WebP o GIF).');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      pushToast('error', 'La imagen supera el tamaño máximo de 5 MB.');
+      return;
+    }
+    clearPendingImage();
+    const previewUrl = URL.createObjectURL(file);
+    pendingImagePreviewRef.current = previewUrl;
+    setPendingImageFile(file);
+    setPendingImagePreview(previewUrl);
+    setPendingImageName(file.name);
+  };
+
+  const dispatchOptimisticMessage = async ({
+    tempId,
+    chatId,
+    type,
+    receiverId,
+    rawBody,
+    reply,
+    imageFile,
+  }: {
+    tempId: string;
+    chatId: string;
+    type: ActiveConversation['type'];
+    receiverId?: string;
+    rawBody: string;
+    reply: ReplyQuote | null;
+    imageFile: File | null;
+  }) => {
+    setSending(true);
+    setSendError(null);
+    setClientMessageMeta((prev) => ({
+      ...prev,
+      [tempId]: { status: 'sending' },
+    }));
+
+    try {
+      let uploadedImageUrl: string | null = null;
+      if (imageFile) {
+        setUploadingAttachment(true);
+        uploadedImageUrl = await uploadMedia(imageFile);
+        setUploadingAttachment(false);
+      }
+
+      const finalText = composeMessageWithExtras({
+        text: rawBody,
+        reply,
+        imageUrl: uploadedImageUrl,
+      });
+
+      const created =
+        type === 'dm' && receiverId
+          ? await sendDirectMessage({
+              chatId,
+              senderId: profile.uid,
+              senderUsername: profile.username,
+              receiverId,
+              text: finalText,
+            })
+          : await sendMessage({
+              chatId,
+              senderId: profile.uid,
+              senderUsername: profile.username,
+              text: finalText,
+            });
+
+      failedPayloadsRef.current.delete(tempId);
+      if (!isMountedRef.current) return;
+
+      setClientMessageMeta((prev) => {
+        const next = { ...prev };
+        delete next[tempId];
+        return next;
+      });
+      setMessages((prev) => {
+        const withoutTemp = prev.filter((m) => m.$id !== tempId);
+        if (withoutTemp.some((m) => m.$id === created.$id)) {
+          return withoutTemp;
+        }
+        return [...withoutTemp, created];
+      });
+    } catch (err) {
+      const formatted = formatAppwriteError(err, 'No se pudo enviar el mensaje');
+      failedPayloadsRef.current.set(tempId, {
+        chatId,
+        type,
+        receiverId,
+        rawBody,
+        reply,
+        imageFile,
+      });
+      if (!isMountedRef.current) return;
+      setClientMessageMeta((prev) => ({
+        ...prev,
+        [tempId]: { status: 'failed', error: formatted.message },
+      }));
+      pushToast('error', formatted.message);
+    } finally {
+      if (isMountedRef.current) {
+        setUploadingAttachment(false);
+        setSending(false);
+      }
+    }
+  };
+
   const submitMessage = async () => {
-    const text = composerText.trim();
-    if (!text || sending || !activeChatId || !activeConversation) return;
+    const rawBody = composerText.trim();
+    const imageFile = pendingImageFile;
+    const replySnapshot = replyTo;
+
+    if ((!rawBody && !imageFile) || uploadingAttachment || !activeChatId || !activeConversation) {
+      return;
+    }
 
     if (activeConversation.type === 'dm' && !isActiveDmAllowed) {
       setSendError({
@@ -2017,36 +2433,119 @@ export function ChatWorkspace({
       return;
     }
 
-    setSending(true);
-    setSendError(null);
-    setEmojiOpen(false);
-    try {
-      const created =
-        activeConversation.type === 'dm'
-          ? await sendDirectMessage({
-              chatId: activeChatId,
-              senderId: profile.uid,
-              senderUsername: profile.username,
-              receiverId: activeConversation.peer.uid,
-              text,
-            })
-          : await sendMessage({
-              chatId: activeChatId,
-              senderId: profile.uid,
-              senderUsername: profile.username,
-              text,
-            });
+    const tempId = `temp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const nowIso = new Date().toISOString();
+    const optimisticPreviewText = composeMessageWithExtras({
+      text: rawBody,
+      reply: replySnapshot,
+      imageUrl: null,
+    });
 
-      setComposerText('');
-      setMessages((prev) => {
-        if (prev.some((m) => m.$id === created.$id)) return prev;
-        return [...prev, created];
+    const optimisticRow: MessageRow = {
+      $id: tempId,
+      $sequence: '0',
+      $tableId: '',
+      $databaseId: '',
+      $createdAt: nowIso,
+      $updatedAt: nowIso,
+      $permissions: [],
+      chatId: activeChatId,
+      senderId: profile.uid,
+      senderUsername: profile.username,
+      text:
+        optimisticPreviewText ||
+        (imageFile ? `Subiendo imagen: ${imageFile.name}...` : ''),
+      createdAt: nowIso,
+    };
+
+    setComposerText('');
+    setReplyTo(null);
+    setEmojiOpen(false);
+    clearPendingImage();
+    if (typingStopTimeoutRef.current !== null) {
+      window.clearTimeout(typingStopTimeoutRef.current);
+      typingStopTimeoutRef.current = null;
+    }
+    if (activeConversation) {
+      const scope = activeConversation.type === 'dm' ? 'dm' : 'channel';
+      const targetId =
+        activeConversation.type === 'dm'
+          ? activeConversation.peer.uid
+          : activeConversation.channel.$id;
+      sendTyping(scope, targetId, profile.uid, profile.username, false);
+    }
+    setMessages((prev) => [...prev, optimisticRow]);
+    textareaRef.current?.focus();
+
+    await dispatchOptimisticMessage({
+      tempId,
+      chatId: activeChatId,
+      type: activeConversation.type,
+      receiverId:
+        activeConversation.type === 'dm'
+          ? activeConversation.peer.uid
+          : undefined,
+      rawBody,
+      reply: replySnapshot,
+      imageFile,
+    });
+  };
+
+  const handleRetryMessage = async (msg: MessageRow) => {
+    const payload = failedPayloadsRef.current.get(msg.$id);
+    if (!payload) {
+      if (!activeChatId || !activeConversation) return;
+      const parsed = parseMessageContent(msg.text);
+      await dispatchOptimisticMessage({
+        tempId: msg.$id,
+        chatId: activeChatId,
+        type: activeConversation.type,
+        receiverId:
+          activeConversation.type === 'dm'
+            ? activeConversation.peer.uid
+            : undefined,
+        rawBody: parsed.body,
+        reply: parsed.reply,
+        imageFile: null,
       });
-      textareaRef.current?.focus();
-    } catch (err) {
-      setSendError(formatAppwriteError(err, 'No se pudo enviar el mensaje'));
-    } finally {
-      setSending(false);
+      return;
+    }
+
+    await dispatchOptimisticMessage({
+      tempId: msg.$id,
+      ...payload,
+    });
+  };
+
+  const handleDiscardMessage = (messageId: string) => {
+    failedPayloadsRef.current.delete(messageId);
+    setClientMessageMeta((prev) => {
+      const next = { ...prev };
+      delete next[messageId];
+      return next;
+    });
+    setMessages((prev) => prev.filter((m) => m.$id !== messageId));
+    try {
+      const serializable = Array.from(failedPayloadsRef.current.entries()).map(
+        ([tempId, val]) => ({
+          tempId,
+          chatId: val.chatId,
+          type: val.type,
+          receiverId: val.receiverId,
+          rawBody: val.rawBody,
+          reply: val.reply,
+        })
+      );
+      if (serializable.length > 0) {
+        window.localStorage.setItem(
+          OFFLINE_QUEUE_STORAGE_KEY,
+          JSON.stringify(serializable)
+        );
+      } else {
+        window.localStorage.removeItem(OFFLINE_QUEUE_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore
     }
   };
 
@@ -2062,14 +2561,55 @@ export function ChatWorkspace({
     }
   };
 
+  const handleCopyMessage = async (msg: MessageRow) => {
+    const parsed = parseMessageContent(msg.text);
+    const textToCopy = parsed.body || msg.text;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      pushToast('success', 'Mensaje copiado.');
+    } catch {
+      pushToast('error', 'No se pudo copiar el mensaje.');
+    }
+  };
+
+  const handleSaveEditMessage = async (rowId: string, newText: string) => {
+    const clean = newText.trim();
+    if (!clean) return;
+    setSavingEditId(rowId);
+    try {
+      const updated = await updateMessageRow(rowId, clean);
+      if (!isMountedRef.current) return;
+      setMessages((prev) =>
+        prev.map((m) => (m.$id === rowId ? updated : m))
+      );
+      setEditingId(null);
+      pushToast('success', 'Mensaje actualizado.');
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const formatted = formatAppwriteError(err, 'No se pudo editar el mensaje');
+      pushToast('error', formatted.message);
+    } finally {
+      if (isMountedRef.current) {
+        setSavingEditId(null);
+      }
+    }
+  };
+
   const handleDeleteMessage = async (rowId: string) => {
+    if (rowId.startsWith('temp_')) {
+      handleDiscardMessage(rowId);
+      return;
+    }
     setDeletingId(rowId);
     setSendError(null);
     try {
       await deleteMessageRow(rowId);
       setMessages((prev) => prev.filter((m) => m.$id !== rowId));
+      pushToast('success', 'Mensaje eliminado.');
     } catch (err) {
-      setSendError(formatAppwriteError(err, 'No se pudo eliminar el mensaje'));
+      const formatted = formatAppwriteError(err, 'No se pudo eliminar el mensaje');
+      setSendError(formatted);
+      pushToast('error', formatted.message);
     } finally {
       setDeletingId(null);
     }
@@ -2081,163 +2621,31 @@ export function ChatWorkspace({
   };
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* 1. Far-left Discord-style vertical icon rail */}
-      <nav
-        aria-label="Servidores y Mensajes Directos"
-        className={`${
-          mobileShowChat ? 'hidden md:flex' : 'flex'
-        } w-[68px] md:w-[72px] shrink-0 flex-col items-center justify-between border-r border-slate-800 bg-slate-900 py-3 text-slate-300 dark:bg-[#070B13]`}
-      >
-        <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-2">
-          {/* Top: DMs / Inicio button */}
-          <div className="relative flex w-full items-center justify-center">
-            <span
-              aria-hidden="true"
-              className={`absolute left-0 rounded-r-full bg-white transition-all duration-150 ${
-                workspaceScope.mode === 'home'
-                  ? 'h-8 w-1 opacity-100'
-                  : 'h-0 w-1 opacity-0'
-              }`}
-            />
-            <button
-              type="button"
-              onClick={() => handleSelectHome()}
-              title="Chats privados (DMs) e Inicio"
-              aria-label="Chats privados (DMs) e Inicio"
-              className={`relative flex h-11 w-11 items-center justify-center transition-all duration-150 ${
-                workspaceScope.mode === 'home'
-                  ? 'rounded-xl bg-blue-600 text-white'
-                  : 'rounded-2xl bg-slate-800 text-slate-200 hover:rounded-xl hover:bg-blue-600 hover:text-white'
-              }`}
-            >
-              <MessageCircle className="h-5 w-5" />
-            </button>
-          </div>
-
-          {/* Unread DM friend avatars directly below DMs/Inicio icon */}
-          {unreadFriendsList.length > 0 && (
-            <div className="flex w-full flex-col items-center gap-2 pt-0.5">
-              {unreadFriendsList.map(({ uid, count, peer }) => (
-                <div
-                  key={uid}
-                  className="relative flex w-full items-center justify-center"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-0 h-2.5 w-1 rounded-r-full bg-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleSelectDm(peer)}
-                    title={`Mensaje nuevo de @${peer.username} (${count})`}
-                    aria-label={`Abrir chat con @${peer.username}, ${count} mensajes nuevos`}
-                    className="relative rounded-2xl transition-transform hover:scale-105"
-                  >
-                    <UserAvatar
-                      name={peer.displayName || peer.username}
-                      avatarUrl={peer.avatarUrl}
-                      size="md"
-                    />
-                    <span className="absolute -bottom-1 -right-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-bold tabular-nums text-white ring-2 ring-slate-900 dark:ring-[#070B13]">
-                      {count > 99 ? '99+' : count}
-                    </span>
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Horizontal Divider */}
-          <div className="my-1 h-0.5 w-8 shrink-0 rounded-full bg-slate-800" />
-
-          {/* User's Servers list + "+" Create/Join Server button */}
-          <div className="nexo-scroll flex w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5">
-            {serversLoading && servers.length === 0 ? (
-              <div className="flex flex-col items-center gap-2">
-                <div className="h-11 w-11 rounded-2xl bg-slate-800 animate-pulse" />
-              </div>
-            ) : (
-              servers.map((membership) => (
-                <ServerRailButton
-                  key={membership.server.$id}
-                  server={membership.server}
-                  isActive={
-                    workspaceScope.mode === 'server' &&
-                    workspaceScope.serverId === membership.server.$id
-                  }
-                  unreadCount={unreadByServerId[membership.server.$id] || 0}
-                  onClick={() => handleSelectServer(membership)}
-                  onViewIcon={(srv) => setViewingServerForIcon(srv)}
-                />
-              ))
-            )}
-
-            <button
-              type="button"
-              onClick={() => setServerModalOpen(true)}
-              title="Crear servidor o unirse con código"
-              aria-label="Crear servidor o unirse con código"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-dashed border-slate-700 bg-slate-800/50 text-emerald-400 transition-all duration-150 hover:rounded-xl hover:border-emerald-500 hover:bg-emerald-600 hover:text-white"
-            >
-              <Plus className="h-5 w-5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Bottom rail actions */}
-        <div className="mt-2 flex shrink-0 flex-col items-center gap-2 border-t border-slate-800 pt-2.5">
-          <button
-            type="button"
-            onClick={() => setAddingContact(true)}
-            title="Agregar amigo por @usuario exacto"
-            aria-label="Agregar amigo por @usuario exacto"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
-          >
-            <UserPlus className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            title={isDark ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
-            aria-label={isDark ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
-          >
-            {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleOpenProfileCard(profile)}
-            title={`Mi perfil (@${profile.username})`}
-            aria-label="Mi perfil"
-            className="rounded-xl p-0.5 ring-2 ring-transparent transition-all hover:ring-blue-500"
-          >
-            <UserAvatar
-              name={profile.displayName || profile.username}
-              avatarUrl={profile.avatarUrl}
-              size="md"
-            />
-          </button>
-
-          <button
-            type="button"
-            onClick={onSignOut}
-            title="Cerrar sesión"
-            aria-label="Cerrar sesión"
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 transition-colors hover:bg-red-950/60 hover:text-red-400"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
-        </div>
-      </nav>
+    <div className="nexo-app-surface flex h-screen w-full overflow-hidden text-slate-900 dark:text-slate-100">
+      <ServerRail
+        mobileShowChat={mobileShowChat}
+        workspaceScope={workspaceScope}
+        showDmUnreadBadges={appSettings.showDmUnreadBadges}
+        showServerUnreadBadges={appSettings.showServerUnreadBadges}
+        unreadFriendsList={unreadFriendsList}
+        serversLoading={serversLoading}
+        servers={servers}
+        unreadByServerId={unreadByServerId}
+        appSettingsOpen={appSettingsOpen}
+        onSelectHome={() => handleSelectHome()}
+        onSelectDm={handleSelectDm}
+        onSelectServer={handleSelectServer}
+        onViewServerIcon={(srv) => setViewingServerForIcon(srv)}
+        onOpenServerModal={() => setServerModalOpen(true)}
+        onOpenAppSettings={() => setAppSettingsOpen(true)}
+        onSignOut={onSignOut}
+      />
 
       {/* 2. Contextual Secondary Sidebar (Home DMs/Canales OR Selected Server Panel) */}
       <aside
         className={`${
           mobileShowChat ? 'hidden md:flex' : 'flex'
-        } min-w-0 flex-1 shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:w-[300px] md:flex-none`}
+        } nexo-sidebar-surface theme-border min-w-0 flex-1 shrink-0 flex-col border-r md:w-[300px] md:flex-none`}
       >
         {workspaceScope.mode === 'server' && activeServerMembership ? (
           /* SERVER PANEL */
@@ -2262,7 +2670,7 @@ export function ChatWorkspace({
 
             return (
               <>
-                <div className="border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
+                <div className="theme-border border-b px-4 py-3.5">
                   <div className="flex items-start justify-between gap-2">
                     <button
                       type="button"
@@ -2278,7 +2686,7 @@ export function ChatWorkspace({
                         className="h-10 w-10 text-xs rounded-xl"
                       />
                       <div className="min-w-0">
-                        <h2 className="truncate font-display text-base font-bold text-slate-900 group-hover:text-blue-600 dark:text-white dark:group-hover:text-blue-400 transition-colors">
+                        <h2 className="theme-server-title truncate font-display text-base font-bold text-slate-900 dark:text-white transition-colors">
                           {activeServerMembership.server.name}
                         </h2>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
@@ -2332,10 +2740,10 @@ export function ChatWorkspace({
                     </div>
                   </div>
 
-                  {/* Server InviteCode + Copy button */}
-                  <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-950">
+                  {/* Server inviteCode + Copy button */}
+                  <div className="theme-elevated-surface theme-border mt-3 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5">
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <KeyRound className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <KeyRound className="theme-accent-text h-3.5 w-3.5 shrink-0 opacity-85" />
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
                         Invitación:
                       </span>
@@ -2346,11 +2754,11 @@ export function ChatWorkspace({
                     <button
                       type="button"
                       onClick={() => handleCopyInviteCode(activeInviteCode)}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                      className="theme-btn-soft inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
                     >
                       {copiedInvite ? (
                         <>
-                          <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                          <Check className="theme-accent-text h-3 w-3" />
                           <span>Copiado</span>
                         </>
                       ) : (
@@ -2383,7 +2791,7 @@ export function ChatWorkspace({
                       ))}
                     </div>
                   ) : serverChannels.length === 0 ? (
-                    <div className="mx-1 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-center dark:border-slate-800 dark:bg-slate-950">
+                    <div className="theme-elevated-surface theme-border mx-1 rounded-xl border border-dashed p-4 text-center">
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         Este servidor aún no tiene canales.
                       </p>
@@ -2391,7 +2799,7 @@ export function ChatWorkspace({
                         <button
                           type="button"
                           onClick={() => setCreatingServerChannel(true)}
-                          className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                          className="theme-btn-primary mt-2.5 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-all"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           <span>Crear canal</span>
@@ -2407,23 +2815,25 @@ export function ChatWorkspace({
                         const canDelete =
                           isServerManager && serverChannels.length > 1;
                         const isAnnouncements = ch.type === 'announcements';
-                        const chUnread = unreadByChannelId[ch.$id] || 0;
+                        const chUnread = appSettings.showChannelUnreadBadges
+                          ? unreadByChannelId[ch.$id] || 0
+                          : 0;
 
                         return (
                           <div
                             key={ch.$id}
                             className={`group relative flex items-center gap-1 rounded-lg pr-1.5 transition-colors ${
                               isActive
-                                ? 'bg-blue-600 text-white'
+                                ? 'nexo-accent-active text-white'
                                 : chUnread > 0
-                                  ? 'text-slate-950 hover:bg-slate-100 dark:text-white dark:hover:bg-slate-800/70'
-                                  : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70'
+                                  ? 'theme-row-hover text-slate-950 dark:text-white'
+                                  : 'theme-row-hover text-slate-700 dark:text-slate-300'
                             }`}
                           >
                             {!isActive && chUnread > 0 && (
                               <span
                                 aria-hidden="true"
-                                className="absolute -left-1.5 top-1/2 h-2 w-1 -translate-y-1/2 rounded-r-full bg-blue-600 dark:bg-white"
+                                className="theme-accent-solid absolute -left-1.5 top-1/2 h-2 w-1 -translate-y-1/2 rounded-r-full"
                               />
                             )}
                             <button
@@ -2444,7 +2854,7 @@ export function ChatWorkspace({
                                 <Megaphone
                                   className={`h-4 w-4 shrink-0 ${
                                     isActive
-                                      ? 'text-blue-100'
+                                      ? 'text-white/90'
                                       : chUnread > 0
                                         ? 'text-slate-900 dark:text-white'
                                         : 'text-slate-400 dark:text-slate-500'
@@ -2454,7 +2864,7 @@ export function ChatWorkspace({
                                 <Hash
                                   className={`h-4 w-4 shrink-0 ${
                                     isActive
-                                      ? 'text-blue-100'
+                                      ? 'text-white/90'
                                       : chUnread > 0
                                         ? 'text-slate-900 dark:text-white'
                                         : 'text-slate-400 dark:text-slate-500'
@@ -2482,7 +2892,7 @@ export function ChatWorkspace({
                                 aria-label={`Borrar canal ${ch.name}`}
                                 className={`shrink-0 rounded-md p-1 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 disabled:opacity-50 ${
                                   isActive
-                                    ? 'text-blue-100 hover:bg-blue-500 hover:text-white'
+                                    ? 'text-white/85 hover:bg-white/20 hover:text-white'
                                     : 'text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50 dark:hover:text-red-400'
                                 }`}
                               >
@@ -2505,7 +2915,7 @@ export function ChatWorkspace({
         ) : (
           /* HOME SIDEBAR: Chats Privados (DMs) & Canales de Usuarios */
           <>
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
+            <div className="theme-border flex items-center justify-between gap-2 border-b px-4 py-3.5">
               <div className="flex min-w-0 items-center gap-2.5">
                 <BrandMark className="h-8 w-8 shrink-0" />
                 <div className="min-w-0">
@@ -2523,23 +2933,23 @@ export function ChatWorkspace({
             </div>
 
             {/* Shareable @usuario bar */}
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+            <div className="theme-elevated-surface theme-border flex items-center justify-between gap-2 border-b px-4 py-2">
               <div className="min-w-0">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
                   Tu usuario:{' '}
                 </span>
-                <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                <span className="theme-accent-text font-mono text-xs font-semibold">
                   @{profile.username}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={handleCopyMyUsername}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="theme-btn-soft inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
               >
                 {copiedUsername ? (
                   <>
-                    <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                    <Check className="theme-accent-text h-3 w-3" />
                     <span>Copiado</span>
                   </>
                 ) : (
@@ -2552,28 +2962,29 @@ export function ChatWorkspace({
             </div>
 
             {/* Home Tab Switcher (Amigos vs Public Channels) + Discord Amigos Sub-Tabs */}
-            <div className="space-y-2 border-b border-slate-200 px-3 py-2.5 dark:border-slate-800">
-              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800/80">
+            <div className="theme-border space-y-2 border-b px-3 py-2.5">
+              <div className="theme-tab-track flex items-center gap-1 rounded-lg p-1">
                 <button
                   type="button"
                   onClick={() => handleSelectHome('chats')}
                   className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                     workspaceScope.mode === 'home' &&
                     workspaceScope.tab === 'chats'
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                      ? 'theme-tab-active text-slate-900 dark:text-white'
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                   }`}
                 >
                   <Users className="h-3.5 w-3.5" />
                   <span>Amigos</span>
-                  {incomingPending.length > 0 && (
-                    <span
-                      aria-label={`${incomingPending.length} solicitudes de amistad recibidas`}
-                      className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-bold tabular-nums text-white"
-                    >
-                      {formatUnreadBadge(incomingPending.length)}
-                    </span>
-                  )}
+                  {appSettings.showFriendRequestBadges &&
+                    incomingPending.length > 0 && (
+                      <span
+                        aria-label={`${incomingPending.length} solicitudes de amistad recibidas`}
+                        className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-bold tabular-nums text-white"
+                      >
+                        {formatUnreadBadge(incomingPending.length)}
+                      </span>
+                    )}
                 </button>
                 <button
                   type="button"
@@ -2581,7 +2992,7 @@ export function ChatWorkspace({
                   className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                     workspaceScope.mode === 'home' &&
                     workspaceScope.tab === 'channels'
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                      ? 'theme-tab-active text-slate-900 dark:text-white'
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                   }`}
                 >
@@ -2596,7 +3007,7 @@ export function ChatWorkspace({
                   <div
                     role="tablist"
                     aria-label="Sección Amigos"
-                    className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800/60"
+                    className="theme-tab-track flex items-center gap-1 rounded-lg p-1"
                   >
                     <button
                       type="button"
@@ -2608,7 +3019,7 @@ export function ChatWorkspace({
                       }}
                       className={`flex-1 rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                         friendsTab === 'all'
-                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                          ? 'theme-tab-active text-slate-900 dark:text-white'
                           : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                       }`}
                     >
@@ -2624,19 +3035,20 @@ export function ChatWorkspace({
                       }}
                       className={`flex-1 inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                         friendsTab === 'pending'
-                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                          ? 'theme-tab-active text-slate-900 dark:text-white'
                           : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                       }`}
                     >
                       <span>Pendientes</span>
-                      {incomingPending.length > 0 && (
-                        <span
-                          aria-label={`${incomingPending.length} solicitudes de amistad recibidas`}
-                          className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-bold tabular-nums text-white"
-                        >
-                          {formatUnreadBadge(incomingPending.length)}
-                        </span>
-                      )}
+                      {appSettings.showFriendRequestBadges &&
+                        incomingPending.length > 0 && (
+                          <span
+                            aria-label={`${incomingPending.length} solicitudes de amistad recibidas`}
+                            className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-bold tabular-nums text-white"
+                          >
+                            {formatUnreadBadge(incomingPending.length)}
+                          </span>
+                        )}
                     </button>
                     <button
                       type="button"
@@ -2648,8 +3060,8 @@ export function ChatWorkspace({
                       }}
                       className={`flex-1 rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                         friendsTab === 'add'
-                          ? 'bg-blue-600 text-white'
-                          : 'text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40'
+                          ? 'theme-btn-primary text-white'
+                          : 'theme-accent-text theme-hover-accent'
                       }`}
                     >
                       Añadir
@@ -2665,7 +3077,7 @@ export function ChatWorkspace({
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder="Buscar en tus amigos..."
                         aria-label="Buscar en tus amigos"
-                        className="w-full appearance-none rounded-lg border border-slate-200 bg-slate-100 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+                        className="theme-input w-full appearance-none rounded-lg py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-400"
                       />
                     </div>
                   )}
@@ -2679,7 +3091,7 @@ export function ChatWorkspace({
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Buscar canales o @creador..."
                     aria-label="Buscar canales"
-                    className="w-full appearance-none rounded-lg border border-slate-200 bg-slate-100 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+                    className="theme-input w-full appearance-none rounded-lg py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-400"
                   />
                 </div>
               )}
@@ -2733,7 +3145,7 @@ export function ChatWorkspace({
                           <button
                             type="button"
                             onClick={() => setComposingStatus(true)}
-                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-slate-800"
+                            className="theme-accent-text theme-hover-accent inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold transition-colors"
                           >
                             <Plus className="h-3 w-3" />
                             <span>Subir</span>
@@ -2772,8 +3184,8 @@ export function ChatWorkspace({
                                     }
                                     className={`flex h-12 w-12 items-center justify-center overflow-hidden rounded-full transition-transform hover:scale-105 focus:outline-none ${
                                       hasMyStatus
-                                        ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-white dark:ring-offset-slate-900'
-                                        : 'ring-1 ring-slate-300 dark:ring-slate-700'
+                                        ? 'theme-accent-avatar-ring-offset'
+                                        : 'ring-1 ring-slate-300 dark:ring-white/15'
                                     }`}
                                   >
                                     <StatusCircleContent
@@ -2787,7 +3199,8 @@ export function ChatWorkspace({
                                     onClick={() => setComposingStatus(true)}
                                     title="Agregar nuevo estado"
                                     aria-label="Agregar nuevo estado"
-                                    className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-blue-600 text-white shadow-xs transition-colors hover:bg-blue-700 dark:border-slate-900"
+                                    className="theme-accent-solid absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 shadow-xs transition-all"
+                                    style={{ borderColor: 'var(--theme-bg-panel)' }}
                                   >
                                     <Plus className="h-3 w-3" />
                                   </button>
@@ -2820,10 +3233,10 @@ export function ChatWorkspace({
                                     }
                                     title={`Ver estado de ${label}`}
                                     aria-label={`Ver estado de ${label}`}
-                                    className={`flex h-12 w-12 items-center justify-center overflow-hidden rounded-full transition-transform hover:scale-105 focus:outline-none ring-2 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 ${
+                                    className={`flex h-12 w-12 items-center justify-center overflow-hidden rounded-full transition-transform hover:scale-105 focus:outline-none ${
                                       hasUnviewed
-                                        ? 'ring-emerald-500'
-                                        : 'ring-slate-400/60 dark:ring-slate-600'
+                                        ? 'theme-accent-avatar-ring-offset'
+                                        : 'ring-2 ring-slate-400/50 ring-offset-2 ring-offset-white dark:ring-white/20 dark:ring-offset-neutral-950'
                                     }`}
                                   >
                                     <UserAvatar
@@ -2853,13 +3266,13 @@ export function ChatWorkspace({
                                 className="flex w-[62px] shrink-0 flex-col items-center gap-1.5"
                               >
                                 <div className="relative">
-                                  {/* Discord-style floating note bubble above avatar */}
+                                  {/* Floating note bubble above avatar */}
                                   <div
                                     title={item.note.content || undefined}
-                                    className="pointer-events-none absolute -top-2.5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-indigo-400/50 bg-slate-900/95 px-1.5 py-0.5 shadow-md backdrop-blur-xs max-w-[62px]"
+                                    className="theme-note-bubble pointer-events-none absolute -top-2.5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-full px-1.5 py-0.5 shadow-md backdrop-blur-xs max-w-[62px]"
                                   >
-                                    <Sparkles className="h-2 w-2 shrink-0 text-indigo-400" />
-                                    <span className="truncate font-sans text-[9px] font-medium leading-none text-indigo-200">
+                                    <Sparkles className="theme-accent-text h-2 w-2 shrink-0" />
+                                    <span className="truncate font-sans text-[9px] font-medium leading-none">
                                       {item.note.content}
                                     </span>
                                   </div>
@@ -2874,7 +3287,7 @@ export function ChatWorkspace({
                                     }
                                     title={`Nota de ${label}: "${item.note.content}"`}
                                     aria-label={`Ver nota de ${label}`}
-                                    className="group relative flex h-12 w-12 items-center justify-center overflow-hidden rounded-full ring-2 ring-indigo-500/80 ring-offset-2 ring-offset-white transition-transform hover:scale-105 focus:outline-none dark:ring-indigo-400/70 dark:ring-offset-slate-900"
+                                    className="theme-accent-avatar-ring-soft group relative flex h-12 w-12 items-center justify-center overflow-hidden rounded-full transition-transform hover:scale-105 focus:outline-none"
                                   >
                                     <UserAvatar
                                       name={label}
@@ -2887,7 +3300,8 @@ export function ChatWorkspace({
                                   {/* Small note badge icon on bottom right */}
                                   <div
                                     aria-hidden="true"
-                                    className="pointer-events-none absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border-2 border-white bg-indigo-600 text-white shadow-xs dark:border-slate-900"
+                                    className="theme-accent-solid pointer-events-none absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border-2 shadow-xs"
+                                    style={{ borderColor: 'var(--theme-bg-panel)' }}
                                   >
                                     <Sparkles className="h-2 w-2 text-white" />
                                   </div>
@@ -2904,7 +3318,7 @@ export function ChatWorkspace({
 
                       {/* Compact Discord-style 24h Note Pill */}
                       <section className="px-1">
-                        <div className="flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-slate-100/80 px-2.5 py-1 transition-colors dark:border-slate-800 dark:bg-[#0B1120]">
+                        <div className="theme-note-pill flex items-center gap-1.5 rounded-full px-2.5 py-1 transition-colors">
                           <button
                             type="button"
                             onClick={() => setEditingNote(true)}
@@ -2915,7 +3329,7 @@ export function ChatWorkspace({
                             }
                             className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus:bg-transparent focus:outline-none focus:ring-0"
                           >
-                            <Sparkles className="h-3 w-3 shrink-0 text-blue-500/85" />
+                            <Sparkles className="theme-accent-text h-3 w-3 shrink-0" />
                             <span className="truncate text-[11px] text-slate-700 dark:text-slate-200">
                               {myActiveNote?.content ? (
                                 myActiveNote.content
@@ -2940,7 +3354,7 @@ export function ChatWorkspace({
                                 ? 'Editar o borrar nota'
                                 : 'Añadir nota'
                             }
-                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-200 hover:text-slate-700 focus:bg-transparent focus:outline-none focus:ring-0 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+                            className="theme-hover-accent inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-slate-400 transition-colors focus:bg-transparent focus:outline-none focus:ring-0"
                           >
                             {myActiveNote ? (
                               <Pencil className="h-3 w-3" />
@@ -2984,7 +3398,7 @@ export function ChatWorkspace({
                             ))}
                           </div>
                         ) : filteredAcceptedFriends.length === 0 ? (
-                          <div className="mx-1 mt-2 rounded-xl border border-slate-200 bg-slate-50 p-4 text-center dark:border-slate-800 dark:bg-slate-950">
+                          <div className="theme-elevated-surface theme-border mx-1 mt-2 rounded-xl border p-4 text-center">
                             <Lock className="mx-auto h-5 w-5 text-slate-400" />
                             <p className="mt-2 text-sm font-medium text-slate-800 dark:text-slate-200">
                               {searchQuery.trim()
@@ -3000,7 +3414,7 @@ export function ChatWorkspace({
                               <button
                                 type="button"
                                 onClick={() => setFriendsTab('add')}
-                                className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                                className="theme-btn-primary mt-3 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-all"
                               >
                                 <UserPlus className="h-3.5 w-3.5" />
                                 <span>Añadir amigo</span>
@@ -3015,7 +3429,9 @@ export function ChatWorkspace({
                               const isActive =
                                 activeConversation?.type === 'dm' &&
                                 activeConversation.chatId === dmId;
-                              const unreadCount = unreadByUid[peer.uid] || 0;
+                              const unreadCount = appSettings.showDmUnreadBadges
+                                ? unreadByUid[peer.uid] || 0
+                                : 0;
                               const busy = friendshipBusyId === friendship.$id;
                               const peerNote = notesByUserId[peer.uid]?.content;
 
@@ -3024,8 +3440,8 @@ export function ChatWorkspace({
                                   key={friendship.$id}
                                   className={`group flex items-center gap-1 rounded-xl pr-1.5 transition-colors ${
                                     isActive
-                                      ? 'bg-blue-600 text-white'
-                                      : 'text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/70'
+                                      ? 'nexo-accent-active text-white'
+                                      : 'theme-row-hover text-slate-800 dark:text-slate-200'
                                   }`}
                                 >
                                   <div className="flex min-w-0 flex-1 items-center gap-2.5 px-2 py-2">
@@ -3072,7 +3488,7 @@ export function ChatWorkspace({
                                           <span
                                             className={`shrink-0 font-mono text-[11px] ${
                                               isActive
-                                                ? 'text-blue-100'
+                                                ? 'text-white/85'
                                                 : 'text-slate-400 dark:text-slate-500'
                                             }`}
                                           >
@@ -3080,27 +3496,30 @@ export function ChatWorkspace({
                                           </span>
                                         )}
                                       </div>
-                                      <p
-                                        className={`truncate text-xs ${
-                                          isActive
-                                            ? 'text-blue-100'
-                                            : unreadCount > 0
-                                              ? 'font-semibold text-slate-900 dark:text-slate-100'
-                                              : peerNote
-                                                ? 'text-blue-600 dark:text-blue-400'
-                                                : 'text-slate-500 dark:text-slate-400'
-                                        }`}
-                                      >
-                                        {unreadCount > 0
-                                          ? `${unreadCount} ${
-                                              unreadCount === 1
-                                                ? 'mensaje nuevo'
-                                                : 'mensajes nuevos'
-                                            }`
-                                          : peerNote
-                                            ? `✦ ${peerNote}`
-                                            : peer.bio?.trim() || 'Chat privado'}
-                                      </p>
+                                      {(!appSettings.hideListPreviews ||
+                                        unreadCount > 0) && (
+                                        <p
+                                          className={`truncate text-xs ${
+                                            isActive
+                                              ? 'text-white/85'
+                                              : unreadCount > 0
+                                                ? 'font-semibold text-slate-900 dark:text-slate-100'
+                                                : peerNote
+                                                  ? 'theme-accent-text'
+                                                  : 'text-slate-500 dark:text-slate-400'
+                                          }`}
+                                        >
+                                          {unreadCount > 0
+                                            ? `${unreadCount} ${
+                                                unreadCount === 1
+                                                  ? 'mensaje nuevo'
+                                                  : 'mensajes nuevos'
+                                              }`
+                                            : peerNote
+                                              ? `✦ ${peerNote}`
+                                              : peer.bio?.trim() || 'Chat privado'}
+                                        </p>
+                                      )}
                                     </button>
                                   </div>
 
@@ -3112,7 +3531,7 @@ export function ChatWorkspace({
                                   aria-label={`Eliminar amigo ${peer.username}`}
                                   className={`shrink-0 rounded-lg p-1.5 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 disabled:opacity-50 ${
                                     isActive
-                                      ? 'text-blue-100 hover:bg-blue-500 hover:text-white'
+                                      ? 'text-white/85 hover:bg-white/20 hover:text-white'
                                       : 'text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400'
                                   }`}
                                 >
@@ -3167,7 +3586,7 @@ export function ChatWorkspace({
                               return (
                                 <div
                                   key={friendship.$id}
-                                  className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 dark:border-slate-800 dark:bg-slate-950/60"
+                                  className="theme-elevated-surface theme-border rounded-xl border p-2.5"
                                 >
                                   <button
                                     type="button"
@@ -3199,7 +3618,7 @@ export function ChatWorkspace({
                                       type="button"
                                       onClick={() => handleAcceptFriend(entry)}
                                       disabled={busy}
-                                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                                      className="theme-btn-primary flex-1 inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white transition-all disabled:opacity-50"
                                     >
                                       {busy ? (
                                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -3247,7 +3666,7 @@ export function ChatWorkspace({
                               return (
                                 <div
                                   key={friendship.$id}
-                                  className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 dark:border-slate-800 dark:bg-slate-950/60"
+                                  className="theme-elevated-surface theme-border rounded-xl border p-2.5"
                                 >
                                   <div className="flex items-center justify-between gap-2">
                                     <button
@@ -3304,7 +3723,7 @@ export function ChatWorkspace({
                   {/* TAB 3: AÑADIR AMIGO */}
                   {friendsTab === 'add' && (
                     <section className="space-y-3 px-1">
-                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                      <div className="theme-elevated-surface theme-border rounded-xl border p-3">
                         <p className="text-xs font-semibold text-slate-900 dark:text-white">
                           Añadir amigo por @usuario
                         </p>
@@ -3333,7 +3752,7 @@ export function ChatWorkspace({
                               }}
                               placeholder="usuario.exacto"
                               aria-label="@usuario exacto"
-                              className="w-full appearance-none rounded-lg border border-slate-300 bg-slate-100 py-2 pl-7 pr-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-slate-100 focus:outline-none focus:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-500 dark:focus:bg-[#0f172a]"
+                              className="theme-input w-full appearance-none rounded-lg py-2 pl-7 pr-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-400"
                             />
                           </div>
                           <button
@@ -3341,7 +3760,7 @@ export function ChatWorkspace({
                             disabled={
                               addFriendSearching || !addFriendInput.trim()
                             }
-                            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                            className="theme-btn-primary w-full inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white transition-all disabled:opacity-50"
                           >
                             {addFriendSearching ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -3365,8 +3784,8 @@ export function ChatWorkspace({
                       )}
 
                       {addFriendSuccess && (
-                        <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-                          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <div className="nexo-accent-tint-border theme-accent-soft theme-accent-text flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs">
+                          <CheckCircle2 className="theme-accent-text mt-0.5 h-4 w-4 shrink-0" />
                           <span>{addFriendSuccess}</span>
                         </div>
                       )}
@@ -3379,7 +3798,7 @@ export function ChatWorkspace({
                             ) ?? null;
 
                           return (
-                            <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+                            <div className="theme-panel-surface theme-border rounded-xl border p-3">
                               <div className="flex items-center gap-2.5">
                                 <UserAvatar
                                   name={
@@ -3394,7 +3813,7 @@ export function ChatWorkspace({
                                     {addFriendFound.displayName ||
                                       addFriendFound.username}
                                   </p>
-                                  <p className="truncate font-mono text-xs text-blue-600 dark:text-blue-400">
+                                  <p className="theme-accent-text truncate font-mono text-xs">
                                     @{addFriendFound.username}
                                   </p>
                                 </div>
@@ -3404,7 +3823,7 @@ export function ChatWorkspace({
                                 {existingRel?.friendship.status ===
                                 'accepted' ? (
                                   <div className="flex items-center justify-between gap-2">
-                                    <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                                    <span className="theme-accent-text inline-flex items-center gap-1 text-xs font-medium">
                                       <UserCheck className="h-3.5 w-3.5" />
                                       <span>Ya es tu amigo</span>
                                     </span>
@@ -3413,7 +3832,7 @@ export function ChatWorkspace({
                                       onClick={() =>
                                         handleSelectDm(addFriendFound)
                                       }
-                                      className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                                      className="theme-btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
                                     >
                                       Abrir DM
                                     </button>
@@ -3431,7 +3850,7 @@ export function ChatWorkspace({
                                     <button
                                       type="button"
                                       onClick={() => setFriendsTab('pending')}
-                                      className="w-full rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                                      className="theme-btn-primary w-full rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
                                     >
                                       Te envió solicitud · Ir a Pendientes
                                     </button>
@@ -3446,7 +3865,7 @@ export function ChatWorkspace({
                                     type="button"
                                     onClick={handleInlineSendFriendRequest}
                                     disabled={addFriendSending}
-                                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                                    className="theme-btn-primary w-full inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white transition-all disabled:opacity-50"
                                   >
                                     {addFriendSending ? (
                                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -3485,7 +3904,7 @@ export function ChatWorkspace({
                       <button
                         type="button"
                         onClick={() => setCreatingChannel(true)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                        className="theme-accent-text inline-flex items-center gap-1 text-xs font-medium hover:underline"
                       >
                         <Plus className="h-3 w-3" />
                         <span>Crear canal</span>
@@ -3493,14 +3912,14 @@ export function ChatWorkspace({
                     </div>
 
                     {myChannels.length === 0 ? (
-                      <div className="mx-1 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-3 text-center dark:border-slate-800 dark:bg-slate-950/50">
+                      <div className="theme-elevated-surface theme-border mx-1 rounded-xl border border-dashed p-3 text-center">
                         <p className="text-xs text-slate-500 dark:text-slate-400">
                           Aún no has creado ningún canal propio.
                         </p>
                         <button
                           type="button"
                           onClick={() => setCreatingChannel(true)}
-                          className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                          className="theme-btn-primary mt-2 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-all"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           <span>Crear mi canal</span>
@@ -3518,8 +3937,8 @@ export function ChatWorkspace({
                               key={ch.$id}
                               className={`group flex items-center gap-1 rounded-xl pr-1.5 transition-colors ${
                                 isActive
-                                  ? 'bg-blue-600 text-white'
-                                  : 'text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/70'
+                                  ? 'nexo-accent-active text-white'
+                                  : 'theme-row-hover text-slate-800 dark:text-slate-200'
                               }`}
                             >
                               <button
@@ -3530,8 +3949,8 @@ export function ChatWorkspace({
                                 <div
                                   className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
                                     isActive
-                                      ? 'bg-blue-500 text-white'
-                                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                      ? 'bg-white/20 text-white'
+                                      : 'theme-elevated-surface text-slate-600 dark:text-slate-300'
                                   }`}
                                 >
                                   <Hash className="h-4 w-4" />
@@ -3545,7 +3964,7 @@ export function ChatWorkspace({
                                       <span
                                         className={`shrink-0 font-mono text-[11px] tabular-nums ${
                                           isActive
-                                            ? 'text-blue-100'
+                                            ? 'text-white/85'
                                             : 'text-slate-400 dark:text-slate-500'
                                         }`}
                                       >
@@ -3553,17 +3972,18 @@ export function ChatWorkspace({
                                       </span>
                                     )}
                                   </div>
-                                  {ch.description && (
-                                    <p
-                                      className={`truncate text-xs ${
-                                        isActive
-                                          ? 'text-blue-100'
-                                          : 'text-slate-500 dark:text-slate-400'
-                                      }`}
-                                    >
-                                      {ch.description}
-                                    </p>
-                                  )}
+                                  {!appSettings.hideListPreviews &&
+                                    ch.description && (
+                                      <p
+                                        className={`truncate text-xs ${
+                                          isActive
+                                            ? 'text-white/85'
+                                            : 'text-slate-500 dark:text-slate-400'
+                                        }`}
+                                      >
+                                        {ch.description}
+                                      </p>
+                                    )}
                                 </div>
                               </button>
 
@@ -3575,7 +3995,7 @@ export function ChatWorkspace({
                                 aria-label={`Borrar canal ${ch.name}`}
                                 className={`shrink-0 rounded-lg p-1.5 transition-colors disabled:opacity-50 ${
                                   isActive
-                                    ? 'text-blue-100 hover:bg-blue-500 hover:text-white'
+                                    ? 'text-white/85 hover:bg-white/20 hover:text-white'
                                     : 'text-slate-400 hover:bg-red-50 hover:text-red-600 dark:text-slate-500 dark:hover:bg-red-950/50 dark:hover:text-red-400'
                                 }`}
                               >
@@ -3602,7 +4022,7 @@ export function ChatWorkspace({
                         onClick={loadChannels}
                         disabled={channelsLoading}
                         aria-label="Actualizar canales"
-                        className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+                        className="theme-hover-accent rounded-md p-1 text-slate-500 disabled:opacity-50 dark:text-slate-400"
                       >
                         <RefreshCw
                           className={`h-3.5 w-3.5 ${
@@ -3644,15 +4064,15 @@ export function ChatWorkspace({
                               onClick={() => handleSelectChannel(ch)}
                               className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
                                 isActive
-                                  ? 'bg-blue-600 text-white'
-                                  : 'text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/70'
+                                  ? 'nexo-accent-active text-white'
+                                  : 'theme-row-hover text-slate-800 dark:text-slate-200'
                               }`}
                             >
                               <div
                                 className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
                                   isActive
-                                    ? 'bg-blue-500 text-white'
-                                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                    ? 'bg-white/20 text-white'
+                                    : 'theme-elevated-surface text-slate-600 dark:text-slate-300'
                                 }`}
                               >
                                 <Hash className="h-4 w-4" />
@@ -3665,30 +4085,32 @@ export function ChatWorkspace({
                                   <span
                                     className={`shrink-0 truncate font-mono text-[11px] ${
                                       isActive
-                                        ? 'text-blue-100'
+                                        ? 'text-white/85'
                                         : 'text-slate-400 dark:text-slate-500'
                                     }`}
                                   >
                                     @{ch.ownerUsername}
                                   </span>
                                 </div>
-                                <div
-                                  className={`flex items-center justify-between gap-2 text-xs ${
-                                    isActive
-                                      ? 'text-blue-100'
-                                      : 'text-slate-500 dark:text-slate-400'
-                                  }`}
-                                >
-                                  <p className="truncate">
-                                    {ch.description ||
-                                      `Creado por @${ch.ownerUsername}`}
-                                  </p>
-                                  {createdDate && (
-                                    <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-80">
-                                      {createdDate}
-                                    </span>
-                                  )}
-                                </div>
+                                {!appSettings.hideListPreviews && (
+                                  <div
+                                    className={`flex items-center justify-between gap-2 text-xs ${
+                                      isActive
+                                        ? 'text-white/85'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    <p className="truncate">
+                                      {ch.description ||
+                                        `Creado por @${ch.ownerUsername}`}
+                                    </p>
+                                    {createdDate && (
+                                      <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-80">
+                                        {createdDate}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             </button>
                           );
@@ -3702,51 +4124,24 @@ export function ChatWorkspace({
           </>
         )}
 
-        {/* Current User Footer Bar in Secondary Sidebar */}
-        <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900">
-          <button
-            type="button"
-            onClick={() => handleOpenProfileCard(profile)}
-            title="Ver mi perfil"
-            className="flex min-w-0 items-center gap-2.5 text-left group hover:opacity-90 transition-opacity focus:outline-none"
-          >
-            <UserAvatar
-              name={profile.displayName || profile.username}
-              avatarUrl={profile.avatarUrl}
-              size="sm"
-            />
-            <div className="min-w-0">
-              <p className="truncate text-xs font-semibold text-slate-900 group-hover:underline dark:text-white">
-                {profile.displayName}
-              </p>
-              <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                @{profile.username}
-              </p>
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => setEditingProfile(true)}
-            aria-label="Editar perfil"
-            title="Editar perfil"
-            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <Settings2 className="h-4 w-4" />
-          </button>
-        </div>
+        <CurrentUserFooter
+          profile={profile}
+          onOpenProfile={() => handleOpenProfileCard(profile)}
+          onEditProfile={() => setEditingProfile(true)}
+        />
       </aside>
 
       {/* 3. Main Chat Pane */}
       <main
         className={`${
           mobileShowChat ? 'flex' : 'hidden md:flex'
-        } min-w-0 flex-1 flex-col bg-slate-50 dark:bg-[#0B101B]`}
+        } nexo-app-surface min-w-0 flex-1 flex-col`}
       >
         {!activeConversation ? (
           /* Empty Selection State */
           <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-            <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-8 dark:border-slate-800 dark:bg-slate-900">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+            <div className="theme-panel-surface theme-border max-w-md rounded-2xl border p-8 shadow-sm">
+              <div className="theme-accent-soft theme-accent-text mx-auto flex h-12 w-12 items-center justify-center rounded-xl">
                 <Lock className="h-6 w-6" />
               </div>
               <h1 className="mt-4 font-display text-xl font-bold text-slate-900 dark:text-white">
@@ -3764,7 +4159,7 @@ export function ChatWorkspace({
                 <button
                   type="button"
                   onClick={() => setAddingContact(true)}
-                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                  className="theme-btn-primary inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold text-white transition-all whitespace-nowrap shrink-0"
                 >
                   <UserPlus className="h-4 w-4" />
                   <span>Agregar amigo</span>
@@ -3772,7 +4167,7 @@ export function ChatWorkspace({
                 <button
                   type="button"
                   onClick={() => setServerModalOpen(true)}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                  className="theme-btn-soft inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
                 >
                   <Plus className="h-4 w-4" />
                   <span>Crear o unirse a servidor</span>
@@ -3783,7 +4178,7 @@ export function ChatWorkspace({
         ) : (
           <>
             {/* Conversation Header */}
-            <header className="flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 sm:px-6">
+            <header className="theme-header-surface theme-border flex items-center justify-between gap-4 border-b px-4 py-3 sm:px-6">
               <div className="flex min-w-0 items-center gap-3">
                 <button
                   type="button"
@@ -3828,7 +4223,7 @@ export function ChatWorkspace({
                             onClick={() =>
                               setViewingServerForIcon(activeConversation.server)
                             }
-                            className="font-medium text-slate-700 hover:text-blue-500 hover:underline dark:text-slate-300 dark:hover:text-blue-400 focus:outline-none"
+                            className="theme-server-title font-medium text-slate-700 hover:underline dark:text-slate-300 focus:outline-none"
                             title={`Ver icono de ${activeConversation.server.name}`}
                           >
                             {activeConversation.server.name}
@@ -3843,7 +4238,7 @@ export function ChatWorkspace({
                   </div>
                 ) : activeConversation.type === 'channel' ? (
                   <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                    <div className="theme-accent-soft theme-accent-text flex h-9 w-9 shrink-0 items-center justify-center rounded-xl">
                       <Hash className="h-4 w-4" />
                     </div>
                     <div className="min-w-0">
@@ -3904,7 +4299,7 @@ export function ChatWorkspace({
                         <h1 className="truncate font-display text-base font-bold text-slate-900 group-hover:underline dark:text-white">
                           {activeConversation.peer.displayName}
                         </h1>
-                        <span className="font-mono text-xs text-blue-600 dark:text-blue-400">
+                        <span className="theme-accent-text font-mono text-xs">
                           @{activeConversation.peer.username}
                         </span>
                       </div>
@@ -3921,7 +4316,7 @@ export function ChatWorkspace({
                 <div className="hidden items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 sm:flex whitespace-nowrap">
                   {realtimeStatus === 'connected' ? (
                     <>
-                      <Wifi className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <Wifi className="theme-accent-text h-3.5 w-3.5" />
                       <span>En vivo</span>
                     </>
                   ) : realtimeStatus === 'connecting' ? (
@@ -3980,6 +4375,27 @@ export function ChatWorkspace({
 
                 <button
                   type="button"
+                  onClick={() => {
+                    setInChatSearchOpen((prev) => {
+                      const next = !prev;
+                      if (!next) setInChatSearchQuery('');
+                      return next;
+                    });
+                  }}
+                  title="Buscar en este chat"
+                  aria-label="Buscar en este chat"
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    inChatSearchOpen
+                      ? 'nexo-accent-tint-bg nexo-accent-tint-border theme-accent-text'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Buscar</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() =>
                     activeChatId &&
                     loadMessages(activeChatId, activeLegacyDmId)
@@ -3997,337 +4413,118 @@ export function ChatWorkspace({
               </div>
             </header>
 
-            {/* Message Feed */}
-            <div
-              className="nexo-scroll flex-1 overflow-y-auto px-4 py-5 sm:px-6"
-              style={{
-                backgroundImage: isDark
-                  ? 'radial-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px)'
-                  : 'radial-gradient(rgba(15, 23, 42, 0.06) 1px, transparent 1px)',
-                backgroundSize: '20px 20px',
-              }}
-            >
-              <div className="mx-auto max-w-4xl">
-                <ErrorBanner
-                  error={messagesError}
-                  onRetry={() =>
-                    activeChatId &&
-                    loadMessages(activeChatId, activeLegacyDmId)
-                  }
-                  onDismiss={() => setMessagesError(null)}
-                  className="mb-4"
-                />
-
-                {messagesLoading ? (
-                  <div className="space-y-4 py-2">
-                    {[0, 1, 2, 3].map((idx) => (
-                      <div
-                        key={idx}
-                        className={`flex ${
-                          idx % 2 === 1 ? 'justify-end' : 'justify-start'
-                        }`}
-                      >
-                        <div className="h-14 w-64 rounded-2xl bg-slate-200/80 dark:bg-slate-800/80 animate-pulse" />
-                      </div>
-                    ))}
-                  </div>
-                ) : messages.length === 0 ? (
-                  <div className="flex min-h-[280px] flex-col items-center justify-center px-4 text-center">
-                    <div className="rounded-2xl border border-slate-200 bg-white px-6 py-5 dark:border-slate-800 dark:bg-slate-900">
-                      <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                        {activeConversation.type === 'dm'
-                          ? `Chat privado con @${activeConversation.peer.username}`
-                          : activeConversation.type === 'server-channel'
-                            ? `Te damos la bienvenida a #${activeConversation.channel.name}`
-                            : `Canal #${activeConversation.channel.name}`}
-                      </h2>
-                      <p className="mt-1 max-w-sm text-sm text-slate-500 dark:text-slate-400">
-                        {activeConversation.type === 'dm'
-                          ? 'Envía el primer mensaje para iniciar esta conversación.'
-                          : activeConversation.type === 'server-channel'
-                            ? `Este es el inicio del canal #${activeConversation.channel.name} en ${activeConversation.server.name}.`
-                            : 'Sé la primera persona en escribir en este canal.'}
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {messages.map((msg, index) => {
-                      const prev = index > 0 ? messages[index - 1] : null;
-                      const msgDate = msg.createdAt || msg.$createdAt;
-                      const prevDate = prev
-                        ? prev.createdAt || prev.$createdAt
-                        : null;
-
-                      const dayLabel = formatMessageDay(msgDate);
-                      const prevDayLabel = prevDate
-                        ? formatMessageDay(prevDate)
-                        : null;
-                      const showDayDivider =
-                        dayLabel && dayLabel !== prevDayLabel;
-
-                      const isSameSender =
-                        prev &&
-                        prev.senderId === msg.senderId &&
-                        !showDayDivider &&
-                        Math.abs(
-                          new Date(msgDate).getTime() -
-                            new Date(prevDate!).getTime()
-                        ) <
-                          5 * 60 * 1000;
-
-                      const isOwn = msg.senderId === profile.uid;
-                      const senderProfile =
-                        (msg.senderId ? profilesByUid.get(msg.senderId) : null) ||
-                        (msg.senderUsername
-                          ? profilesByUsername.get(
-                              normalizeUsername(msg.senderUsername)
-                            )
-                          : null);
-
-                      const {
-                        displayName: resolvedDisplayName,
-                        username: resolvedUsername,
-                      } = resolveSenderNameDisplay(
-                        senderProfile,
-                        msg.senderUsername
-                      );
-
-                      const avatarName = resolvedDisplayName || resolvedUsername;
-                      const resolvedAvatarUrl = senderProfile?.avatarUrl || null;
-                      const resolvedBio = senderProfile?.bio || null;
-                      const isChannelFeed = activeConversation.type !== 'dm';
-
-                      return (
-                        <div key={msg.$id}>
-                          {showDayDivider && (
-                            <div className="my-5 flex justify-center">
-                              <span className="rounded-lg border border-slate-200 bg-white px-3 py-1 font-mono text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-                                {dayLabel}
-                              </span>
-                            </div>
-                          )}
-
-                          {isOwn ? (
-                            <div
-                              className={`group flex items-end justify-end gap-2 ${
-                                isSameSender ? 'mt-0.5' : 'mt-3'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteMessage(msg.$id)}
-                                disabled={deletingId === msg.$id}
-                                title="Eliminar mensaje"
-                                aria-label="Eliminar mensaje"
-                                className="mb-1 rounded-md p-1.5 text-slate-400 opacity-0 transition-opacity hover:bg-red-50 hover:text-red-600 focus:opacity-100 group-hover:opacity-100 disabled:opacity-50 dark:hover:bg-red-950/50 dark:hover:text-red-400"
-                              >
-                                {deletingId === msg.$id ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-
-                              <div className="max-w-[78%] rounded-2xl rounded-tr-sm bg-blue-600 px-3.5 py-2 text-white sm:max-w-[65%]">
-                                <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">
-                                  {msg.text}
-                                </p>
-                                <div className="mt-1 flex items-center justify-end gap-1 text-[11px] text-blue-100">
-                                  <time
-                                    dateTime={msgDate}
-                                    className="font-mono tabular-nums"
-                                  >
-                                    {formatMessageTime(msgDate)}
-                                  </time>
-                                  {activeConversation.type === 'dm' && (
-                                    <CheckCheck className="h-3.5 w-3.5" />
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          ) : (
-                            <div
-                              className={`flex items-start gap-2.5 ${
-                                isSameSender ? 'mt-0.5' : 'mt-3'
-                              }`}
-                            >
-                              {!isSameSender ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleOpenProfileCard({
-                                      uid: msg.senderId,
-                                      username: resolvedUsername,
-                                      displayName:
-                                        resolvedDisplayName || undefined,
-                                      avatarUrl: resolvedAvatarUrl,
-                                      bio: resolvedBio,
-                                    })
-                                  }
-                                  title={`Ver perfil de ${
-                                    resolvedDisplayName || `@${resolvedUsername}`
-                                  }`}
-                                  className="mt-0.5 shrink-0 transition-transform hover:scale-105 focus:outline-none"
-                                >
-                                  <UserAvatar
-                                    name={avatarName}
-                                    avatarUrl={resolvedAvatarUrl}
-                                    size="sm"
-                                  />
-                                </button>
-                              ) : isChannelFeed ? (
-                                <div className="w-8 shrink-0" />
-                              ) : null}
-
-                              <div className="max-w-[78%] rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-3.5 py-2.5 text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 sm:max-w-[65%]">
-                                {isChannelFeed && !isSameSender && (
-                                  <div className="mb-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleOpenProfileCard({
-                                          uid: msg.senderId,
-                                          username: resolvedUsername,
-                                          displayName:
-                                            resolvedDisplayName || undefined,
-                                          avatarUrl: resolvedAvatarUrl,
-                                          bio: resolvedBio,
-                                        })
-                                      }
-                                      title={`Ver perfil de ${resolvedDisplayName}`}
-                                      className="text-left group hover:opacity-90 focus:outline-none"
-                                    >
-                                      <MessageBannerHeader
-                                        bannerUrl={senderProfile?.bannerUrl}
-                                        displayName={resolvedDisplayName}
-                                      />
-                                    </button>
-                                  </div>
-                                )}
-                                <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed text-slate-800 dark:text-slate-200">
-                                  {msg.text}
-                                </p>
-                                <div className="mt-1 flex justify-end">
-                                  <time
-                                    dateTime={msgDate}
-                                    className="font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500"
-                                  >
-                                    {formatMessageTime(msgDate)}
-                                  </time>
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                    <div ref={messagesEndRef} />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Bottom Composer */}
-            <footer className="relative border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 sm:px-6">
-              <div className="mx-auto max-w-4xl">
-                <ErrorBanner
-                  error={sendError}
-                  onDismiss={() => setSendError(null)}
-                  className="mb-2.5"
-                />
-
-                {activeConversation.type === 'dm' && !isActiveDmAllowed ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300/70 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
-                    <div className="flex items-center gap-2.5">
-                      <Lock className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                      <span>
-                        {activeDmRelation?.friendship.status === 'pending'
-                          ? activeDmRelation.direction === 'incoming'
-                            ? `Acepta la solicitud de @${activeConversation.peer.username} para poder chatear.`
-                            : `Debes esperar a que @${activeConversation.peer.username} acepte tu solicitud antes de chatear.`
-                          : `Solo puedes enviar mensajes privados a usuarios con amistad aceptada.`}
-                      </span>
-                    </div>
-                    {activeDmRelation?.friendship.status === 'pending' &&
-                      activeDmRelation.direction === 'incoming' && (
-                        <button
-                          type="button"
-                          onClick={() => handleAcceptFriend(activeDmRelation)}
-                          disabled={
-                            friendshipBusyId === activeDmRelation.friendship.$id
-                          }
-                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                        >
-                          Aceptar solicitud
-                        </button>
-                      )}
-                  </div>
-                ) : (
-                  <>
-                    {emojiOpen && (
-                      <div className="mb-2.5 flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-slate-950">
-                        {QUICK_EMOJIS.map((emoji) => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            onClick={() => insertEmoji(emoji)}
-                            className="rounded-lg px-2 py-1 text-lg transition-colors hover:bg-slate-200 dark:hover:bg-slate-800"
-                          >
-                            {emoji}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    <form
-                      onSubmit={handleComposerSubmit}
-                      className="flex items-end gap-2"
-                    >
-                      <div className="flex flex-1 items-end gap-2 rounded-2xl border border-slate-300 bg-slate-100 px-3 py-2 outline-none transition-colors focus-within:border-blue-500 focus-within:bg-slate-100 focus-within:ring-0 dark:border-slate-700 dark:bg-[#0f172a] dark:focus-within:border-blue-500 dark:focus-within:bg-[#0f172a]">
-                        <button
-                          type="button"
-                          onClick={() => setEmojiOpen((prev) => !prev)}
-                          aria-label="Insertar emoji"
-                          className="mb-0.5 rounded-lg p-1 text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
-                        >
-                          <Smile className="h-5 w-5" />
-                        </button>
-
-                        <textarea
-                          ref={textareaRef}
-                          rows={1}
-                          value={composerText}
-                          onChange={(e) => setComposerText(e.target.value)}
-                          onKeyDown={handleComposerKeyDown}
-                          maxLength={2000}
-                          placeholder={
-                            activeConversation.type === 'dm'
-                              ? `Mensaje para @${activeConversation.peer.username}...`
-                              : `Escribe en #${activeConversation.channel.name}...`
-                          }
-                          aria-label="Escribir mensaje"
-                          className="max-h-32 min-h-[24px] flex-1 resize-none appearance-none border-0 bg-transparent py-1 text-sm text-slate-900 caret-blue-600 placeholder:text-slate-400 focus:bg-transparent focus:outline-none focus:ring-0 dark:bg-transparent dark:text-white dark:caret-blue-400 dark:placeholder:text-slate-400 dark:focus:bg-transparent"
-                        />
-                      </div>
-
+            {inChatSearchOpen && (
+              <div className="theme-header-surface theme-border border-b px-4 py-2 sm:px-6">
+                <div className="mx-auto flex max-w-4xl items-center gap-2">
+                  <div className="theme-input-surface theme-border theme-focus-within-ring flex flex-1 items-center gap-2 rounded-lg border px-3 py-1.5">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <input
+                      type="text"
+                      value={inChatSearchQuery}
+                      onChange={(e) => setInChatSearchQuery(e.target.value)}
+                      placeholder="Buscar en los mensajes cargados..."
+                      autoFocus
+                      className="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
+                    />
+                    {inChatSearchQuery && (
                       <button
-                        type="submit"
-                        disabled={!composerText.trim() || sending}
-                        aria-label="Enviar mensaje"
-                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-blue-500"
+                        type="button"
+                        onClick={() => setInChatSearchQuery('')}
+                        aria-label="Limpiar búsqueda"
+                        className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                       >
-                        {sending ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Send className="h-4 w-4" />
-                        )}
+                        <X className="h-3.5 w-3.5" />
                       </button>
-                    </form>
-                  </>
-                )}
+                    )}
+                  </div>
+                  {inChatSearchQuery.trim() && (
+                    <span className="shrink-0 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {visibleMessages.length}{' '}
+                      {visibleMessages.length === 1 ? 'resultado' : 'resultados'}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInChatSearchOpen(false);
+                      setInChatSearchQuery('');
+                    }}
+                    className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-200/60 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
+                  >
+                    Cerrar
+                  </button>
+                </div>
               </div>
-            </footer>
+            )}
+
+            <MessageFeed
+              compactMessages={appSettings.compactMessages}
+              activeConversation={activeConversation}
+              currentUserUid={profile.uid}
+              messages={visibleMessages}
+              clientMessageMeta={clientMessageMeta}
+              messagesLoading={messagesLoading}
+              messagesError={messagesError}
+              deletingId={deletingId}
+              editingId={editingId}
+              savingEditId={savingEditId}
+              profilesByUid={profilesByUid}
+              profilesByUsername={profilesByUsername}
+              messagesEndRef={messagesEndRef}
+              scrollContainerRef={scrollContainerRef}
+              unreadBelowCount={unreadBelowCount}
+              searchActive={inChatSearchOpen}
+              searchQuery={inChatSearchQuery}
+              onScrollFeed={handleScrollFeed}
+              onJumpToBottom={handleJumpToBottom}
+              onRetry={() =>
+                activeChatId && loadMessages(activeChatId, activeLegacyDmId)
+              }
+              onDismissError={() => setMessagesError(null)}
+              onRetryMessage={handleRetryMessage}
+              onDiscardMessage={handleDiscardMessage}
+              onCopyMessage={handleCopyMessage}
+              onReplyMessage={(quote) => {
+                setReplyTo(quote);
+                textareaRef.current?.focus();
+              }}
+              onStartEdit={(id) => setEditingId(id)}
+              onCancelEdit={() => setEditingId(null)}
+              onSaveEdit={handleSaveEditMessage}
+              onDeleteMessage={handleDeleteMessage}
+              onOpenProfileCard={handleOpenProfileCard}
+              onPreviewImage={(url) => setPreviewImageUrl(url)}
+              hasMoreMessages={messagesHasMore}
+              loadingOlderMessages={loadingOlderMessages}
+              onLoadOlder={loadOlderMessages}
+            />
+
+            <ChatComposer
+              activeConversation={activeConversation}
+              isActiveDmAllowed={isActiveDmAllowed}
+              activeDmRelation={activeDmRelation}
+              friendshipBusyId={friendshipBusyId}
+              sendError={sendError}
+              emojiOpen={emojiOpen}
+              composerText={composerText}
+              sending={sending}
+              uploadingAttachment={uploadingAttachment}
+              replyTo={replyTo}
+              pendingImagePreview={pendingImagePreview}
+              pendingImageName={pendingImageName}
+              textareaRef={textareaRef}
+              typingUsersList={Array.from(typingUsers.values())}
+              onDismissError={() => setSendError(null)}
+              onAcceptFriend={handleAcceptFriend}
+              onToggleEmoji={() => setEmojiOpen((prev) => !prev)}
+              onInsertEmoji={insertEmoji}
+              onChangeText={handleComposerTextChange}
+              onKeyDown={handleComposerKeyDown}
+              onSubmit={handleComposerSubmit}
+              onCancelReply={() => setReplyTo(null)}
+              onSelectImageFile={handleSelectImageFile}
+              onRemoveImage={clearPendingImage}
+            />
           </>
         )}
       </main>
@@ -4505,10 +4702,7 @@ export function ChatWorkspace({
           accountUser={accountUser}
           profile={profile}
           onClose={() => setEditingProfile(false)}
-          onSignOut={() => {
-            setEditingProfile(false);
-            onSignOut();
-          }}
+          onSignOut={onSignOut}
           onProfileUpdated={(updated) => {
             onProfileUpdated(updated);
           }}
@@ -4626,6 +4820,26 @@ export function ChatWorkspace({
           onClose={() => setViewingFriendNote(null)}
         />
       )}
+
+      {appSettingsOpen && (
+        <AppSettingsModal
+          settings={appSettings}
+          onUpdateSettings={onUpdateAppSettings}
+          onClearLocalReadCache={handleClearLocalReadCache}
+          onClose={() => setAppSettingsOpen(false)}
+        />
+      )}
+
+      {previewImageUrl && (
+        <ProfileAvatarViewerModal
+          imageUrl={previewImageUrl}
+          displayName="Imagen del chat"
+          subtitle="Adjunto en la conversación"
+          onClose={() => setPreviewImageUrl(null)}
+        />
+      )}
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }
