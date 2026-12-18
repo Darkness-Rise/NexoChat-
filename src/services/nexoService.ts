@@ -1,13 +1,14 @@
-import type { Models, RealtimeResponseEvent, RealtimeSubscription } from 'appwrite';
+import type { Models, RealtimeResponseEvent } from 'appwrite';
 import {
   account,
   APPWRITE_CONFIG,
   AppwriteException,
   Channel,
+  client,
   ID,
   isChannelsTableConfigured,
   Query,
-  realtime,
+  storage,
   tablesDB,
 } from '../lib/appwrite';
 import type {
@@ -22,6 +23,7 @@ import type {
   ServerMemberWithProfile,
   ServerRole,
   ServerRow,
+  SocialRow,
   UserProfileRow,
 } from '../types/nexochat';
 
@@ -275,6 +277,24 @@ export interface SaveProfileInput {
   displayName: string;
   bio: string;
   avatarUrl: string;
+  bannerUrl?: string;
+}
+
+export function stripAvatarCacheBust(url: string): string {
+  const clean = url.trim();
+  if (!clean) return '';
+  return clean
+    .replace(/([?&])t=\d+(&?)/g, (_, prefix: string, trailing: string) =>
+      prefix === '?' && trailing ? '?' : trailing ? prefix : ''
+    )
+    .replace(/[?&]$/, '');
+}
+
+export function withAvatarCacheBust(url: string, stamp = Date.now()): string {
+  const clean = stripAvatarCacheBust(url);
+  if (!clean) return '';
+  const separator = clean.includes('?') ? '&' : '?';
+  return `${clean}${separator}t=${stamp}`;
 }
 
 export async function saveUserProfile(input: SaveProfileInput): Promise<UserProfileRow> {
@@ -293,20 +313,31 @@ export async function saveUserProfile(input: SaveProfileInput): Promise<UserProf
     throw new Error(`El usuario @${validation.clean} ya está ocupado por otra cuenta.`);
   }
 
-  const cleanAvatar = input.avatarUrl.trim();
+  const cleanAvatar = stripAvatarCacheBust(input.avatarUrl);
   if (cleanAvatar && !/^https?:\/\/.+/i.test(cleanAvatar)) {
     throw new Error('La URL del avatar debe empezar por http:// o https://.');
   }
 
-  const now = new Date().toISOString();
-  const payload: Omit<UserProfileRow, keyof Models.Row> = {
-    uid: input.uid,
+  const cleanBanner = stripAvatarCacheBust(input.bannerUrl || '');
+  if (cleanBanner && !/^https?:\/\/.+/i.test(cleanBanner)) {
+    throw new Error('La URL del banner debe empezar por http:// o https://.');
+  }
+
+  const baseData = {
     username: validation.clean,
     displayName,
     bio: input.bio.trim(),
     profileCompleted: true,
-    updatedAt: now,
-    ...(cleanAvatar ? { avatarUrl: cleanAvatar } : input.existingRowId ? { avatarUrl: null } : {}),
+    ...(cleanAvatar
+      ? { avatarUrl: cleanAvatar }
+      : input.existingRowId
+        ? { avatarUrl: null }
+        : {}),
+    ...(cleanBanner
+      ? { bannerUrl: cleanBanner }
+      : input.existingRowId
+        ? { bannerUrl: null }
+        : {}),
   };
 
   if (input.existingRowId) {
@@ -314,7 +345,7 @@ export async function saveUserProfile(input: SaveProfileInput): Promise<UserProf
       databaseId: APPWRITE_CONFIG.databaseId,
       tableId: APPWRITE_CONFIG.tables.users,
       rowId: input.existingRowId,
-      data: payload,
+      data: baseData,
     });
   }
 
@@ -322,7 +353,10 @@ export async function saveUserProfile(input: SaveProfileInput): Promise<UserProf
     databaseId: APPWRITE_CONFIG.databaseId,
     tableId: APPWRITE_CONFIG.tables.users,
     rowId: ID.unique(),
-    data: payload,
+    data: {
+      uid: input.uid,
+      ...baseData,
+    },
   });
 }
 
@@ -434,7 +468,6 @@ function buildFallbackPeerProfile(peerUid: string): UserProfileRow {
     username: 'usuario',
     displayName: 'Usuario de NexoChat',
     profileCompleted: true,
-    updatedAt: '',
   };
 }
 
@@ -995,6 +1028,31 @@ async function listMembersByServer(serverId: string): Promise<MemberRow[]> {
   }
 }
 
+export async function getServerMemberRole(
+  serverId: string,
+  userId: string
+): Promise<ServerRole | string | null> {
+  try {
+    const res = await tablesDB.listRows<MemberRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.members,
+      queries: [
+        Query.equal('serverId', serverId),
+        Query.equal('userId', userId),
+        Query.limit(1),
+      ],
+    });
+    return res.rows[0]?.role ?? null;
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      const all = await listMembersByServer(serverId);
+      const m = all.find((row) => row.userId === userId);
+      return m?.role ?? null;
+    }
+    return null;
+  }
+}
+
 const ROLE_PRIORITY: Record<string, number> = {
   owner: 0,
   admin: 1,
@@ -1130,6 +1188,33 @@ export async function listServerChannels(
       }
     }
     throw err;
+  }
+}
+
+export async function listAllServerChannelsForServers(
+  serverIds: string[]
+): Promise<ServerChannelRow[]> {
+  const uniqueIds = Array.from(new Set(serverIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+
+  try {
+    const res = await tablesDB.listRows<ServerChannelRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.serverChannels,
+      queries: [
+        Query.equal('serverId', uniqueIds.length > 1 ? uniqueIds : uniqueIds[0]),
+        Query.orderAsc('$createdAt'),
+        Query.limit(200),
+      ],
+    });
+    return sortServerChannels(res.rows);
+  } catch {
+    const perServer = await Promise.all(
+      uniqueIds.map((id) =>
+        listServerChannels(id).catch(() => [] as ServerChannelRow[])
+      )
+    );
+    return sortServerChannels(perServer.flat());
   }
 }
 
@@ -1334,6 +1419,54 @@ export async function listMessagesByChat(
   }
 }
 
+export async function listLatestMessagesByChat(
+  chatId: string,
+  legacyChatId?: string,
+  limit = 100
+): Promise<MessageRow[]> {
+  const targetIds = legacyChatId ? [chatId, legacyChatId] : [chatId];
+
+  try {
+    const res = await tablesDB.listRows<MessageRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.messages,
+      queries: [
+        Query.equal('chatId', targetIds.length > 1 ? targetIds : chatId),
+        Query.orderDesc('createdAt'),
+        Query.limit(limit),
+      ],
+    });
+    return sortMessagesChronologically(res.rows);
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      try {
+        const res = await tablesDB.listRows<MessageRow>({
+          databaseId: APPWRITE_CONFIG.databaseId,
+          tableId: APPWRITE_CONFIG.tables.messages,
+          queries: [
+            Query.equal('chatId', targetIds.length > 1 ? targetIds : chatId),
+            Query.limit(limit),
+          ],
+        });
+        return sortMessagesChronologically(res.rows);
+      } catch (innerErr) {
+        if (isQueryIndexError(innerErr)) {
+          const res = await tablesDB.listRows<MessageRow>({
+            databaseId: APPWRITE_CONFIG.databaseId,
+            tableId: APPWRITE_CONFIG.tables.messages,
+            queries: [Query.limit(100)],
+          });
+          return sortMessagesChronologically(
+            res.rows.filter((row) => targetIds.includes(row.chatId))
+          );
+        }
+        throw innerErr;
+      }
+    }
+    throw err;
+  }
+}
+
 export interface SendMessageInput {
   chatId: string;
   senderId: string;
@@ -1394,32 +1527,355 @@ export async function deleteMessageRow(rowId: string): Promise<void> {
   });
 }
 
-// --- Appwrite Realtime (Mensajes, Canales, Servidores, Canales_Servidor, Miembros) ---
+// --- Appwrite Storage: NexoChat_Media (6b252d0e0026e71d532d) ---
 
-const realtimeStatusListeners = new Set<(status: RealtimeStatus) => void>();
-let realtimeListenersAttached = false;
-let realtimeHasOpenedOnce = false;
+const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
 
-function ensureRealtimeLifecycleListeners(): void {
-  if (realtimeListenersAttached) return;
-  realtimeListenersAttached = true;
+const appwriteImageBlobCache = new Map<string, string>();
+const appwriteImageInFlight = new Map<string, Promise<string>>();
 
-  realtime.onOpen(() => {
-    realtimeHasOpenedOnce = true;
-    realtimeStatusListeners.forEach((cb) => cb('connected'));
+export function isAppwriteStorageUrl(url?: string | null): boolean {
+  if (!url) return false;
+  const clean = url.trim();
+  return clean.startsWith(`${APPWRITE_CONFIG.endpoint}/storage/`);
+}
+
+function normalizeStorageCacheKey(url: string): string {
+  return stripAvatarCacheBust(url);
+}
+
+export function getCachedAppwriteImageUrl(url?: string | null): string | null {
+  if (!url) return null;
+  return appwriteImageBlobCache.get(normalizeStorageCacheKey(url)) ?? null;
+}
+
+export async function resolveAppwriteImageUrl(url: string): Promise<string> {
+  const clean = url.trim();
+  if (!clean) {
+    throw new Error('Empty URL');
+  }
+  if (!isAppwriteStorageUrl(clean)) {
+    return clean;
+  }
+
+  const cacheKey = normalizeStorageCacheKey(clean);
+  const existingBlob = appwriteImageBlobCache.get(cacheKey);
+  if (existingBlob) {
+    return existingBlob;
+  }
+
+  const inFlight = appwriteImageInFlight.get(cacheKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const promise = (async () => {
+    const headers: Record<string, string> = {
+      'X-Appwrite-Project': APPWRITE_CONFIG.projectId,
+    };
+
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const cookieFallback = window.localStorage.getItem('cookieFallback');
+      if (cookieFallback) {
+        headers['X-Fallback-Cookies'] = cookieFallback;
+      }
+    }
+
+    const clientConfig = (
+      client as unknown as { config?: { session?: string; jwt?: string } }
+    )?.config;
+    if (clientConfig?.session) {
+      headers['X-Appwrite-Session'] = clientConfig.session;
+    }
+    if (clientConfig?.jwt) {
+      headers['X-Appwrite-JWT'] = clientConfig.jwt;
+    }
+
+    const response = await fetch(cacheKey, {
+      method: 'GET',
+      headers,
+      credentials: 'include',
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const blob = await response.blob();
+    if (!blob || blob.size === 0) {
+      throw new Error('Empty image blob');
+    }
+
+    const objectUrl = URL.createObjectURL(blob);
+    appwriteImageBlobCache.set(cacheKey, objectUrl);
+    return objectUrl;
+  })().finally(() => {
+    appwriteImageInFlight.delete(cacheKey);
   });
 
-  realtime.onClose(() => {
-    realtimeStatusListeners.forEach((cb) =>
-      cb(realtimeHasOpenedOnce ? 'disconnected' : 'error')
-    );
+  appwriteImageInFlight.set(cacheKey, promise);
+  return promise;
+}
+
+export async function uploadMedia(file: File): Promise<string> {
+  if (!file) {
+    throw new Error('Selecciona una imagen válida para subir.');
+  }
+  if (!file.type || !file.type.startsWith('image/')) {
+    throw new Error('Solo se permiten imágenes (PNG, JPG, WebP o GIF).');
+  }
+  if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+    throw new Error('La imagen supera el tamaño máximo permitido de 5 MB.');
+  }
+
+  const uploaded = await storage.createFile({
+    bucketId: APPWRITE_CONFIG.buckets.media,
+    fileId: ID.unique(),
+    file,
   });
 
-  realtime.onError(() => {
-    realtime.disconnect().catch(() => {});
-    realtimeStatusListeners.forEach((cb) => cb('error'));
+  const cleanViewUrl = `${APPWRITE_CONFIG.endpoint}/storage/buckets/${APPWRITE_CONFIG.buckets.media}/files/${encodeURIComponent(uploaded.$id)}/view?project=${encodeURIComponent(APPWRITE_CONFIG.projectId)}`;
+
+  // Pre-populate local blob cache immediately from the uploaded File so it renders without delay
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    try {
+      const localBlobUrl = URL.createObjectURL(file);
+      appwriteImageBlobCache.set(cleanViewUrl, localBlobUrl);
+    } catch {
+      // Ignore if createObjectURL is unavailable
+    }
+  }
+
+  return cleanViewUrl;
+}
+
+// --- Appwrite TablesDB: social (6b252b4a0024673cb68e) ---
+
+const SOCIAL_TTL_MS = 24 * 60 * 60 * 1000;
+
+export function isSocialRowActive(
+  row: Pick<SocialRow, 'expiresAt'>,
+  nowMs = Date.now()
+): boolean {
+  if (!row.expiresAt) return false;
+  const expMs = new Date(row.expiresAt).getTime();
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+
+function sortSocialNewestFirst(rows: SocialRow[]): SocialRow[] {
+  return [...rows].sort((a, b) => {
+    const tA = new Date(a.$createdAt || 0).getTime();
+    const tB = new Date(b.$createdAt || 0).getTime();
+    return tB - tA;
   });
 }
+
+export async function listActiveSocialRowsForUsers(
+  userIds: string[]
+): Promise<SocialRow[]> {
+  const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+
+  const nowIso = new Date().toISOString();
+  const filterActive = (rows: SocialRow[]) => {
+    const nowMs = Date.now();
+    return sortSocialNewestFirst(
+      rows.filter(
+        (r) => uniqueIds.includes(r.userId) && isSocialRowActive(r, nowMs)
+      )
+    );
+  };
+
+  try {
+    const res = await tablesDB.listRows<SocialRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.social,
+      queries: [
+        Query.equal('userId', uniqueIds.length > 1 ? uniqueIds : uniqueIds[0]),
+        Query.greaterThan('expiresAt', nowIso),
+        Query.orderDesc('$createdAt'),
+        Query.limit(100),
+      ],
+    });
+    return filterActive(res.rows);
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      try {
+        const res = await tablesDB.listRows<SocialRow>({
+          databaseId: APPWRITE_CONFIG.databaseId,
+          tableId: APPWRITE_CONFIG.tables.social,
+          queries: [
+            Query.equal(
+              'userId',
+              uniqueIds.length > 1 ? uniqueIds : uniqueIds[0]
+            ),
+            Query.limit(100),
+          ],
+        });
+        return filterActive(res.rows);
+      } catch (innerErr) {
+        if (isQueryIndexError(innerErr)) {
+          const res = await tablesDB.listRows<SocialRow>({
+            databaseId: APPWRITE_CONFIG.databaseId,
+            tableId: APPWRITE_CONFIG.tables.social,
+            queries: [Query.limit(100)],
+          });
+          return filterActive(res.rows);
+        }
+        throw innerErr;
+      }
+    }
+    throw err;
+  }
+}
+
+export async function getActiveUserNote(
+  userId: string
+): Promise<SocialRow | null> {
+  const rows = await listActiveSocialRowsForUsers([userId]);
+  return rows.find((r) => r.type === 'notes') ?? null;
+}
+
+async function listAllUserNoteRows(userId: string): Promise<SocialRow[]> {
+  try {
+    const res = await tablesDB.listRows<SocialRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.social,
+      queries: [
+        Query.equal('userId', userId),
+        Query.equal('type', 'notes'),
+        Query.orderDesc('$createdAt'),
+        Query.limit(20),
+      ],
+    });
+    return sortSocialNewestFirst(res.rows);
+  } catch (err) {
+    if (isQueryIndexError(err)) {
+      try {
+        const res = await tablesDB.listRows<SocialRow>({
+          databaseId: APPWRITE_CONFIG.databaseId,
+          tableId: APPWRITE_CONFIG.tables.social,
+          queries: [Query.equal('userId', userId), Query.limit(50)],
+        });
+        return sortSocialNewestFirst(
+          res.rows.filter((r) => r.type === 'notes')
+        );
+      } catch (innerErr) {
+        if (isQueryIndexError(innerErr)) {
+          const res = await tablesDB.listRows<SocialRow>({
+            databaseId: APPWRITE_CONFIG.databaseId,
+            tableId: APPWRITE_CONFIG.tables.social,
+            queries: [Query.limit(100)],
+          });
+          return sortSocialNewestFirst(
+            res.rows.filter((r) => r.userId === userId && r.type === 'notes')
+          );
+        }
+        throw innerErr;
+      }
+    }
+    throw err;
+  }
+}
+
+export async function upsertUserNote(
+  userId: string,
+  content: string
+): Promise<SocialRow> {
+  const clean = content.trim();
+  if (!clean) {
+    throw new Error('Escribe una nota corta antes de guardar.');
+  }
+  if (clean.length > 60) {
+    throw new Error('La nota no puede superar los 60 caracteres.');
+  }
+
+  const expiresAt = new Date(Date.now() + SOCIAL_TTL_MS).toISOString();
+  const existingNotes = await listAllUserNoteRows(userId);
+
+  if (existingNotes.length > 0) {
+    const [latest, ...extras] = existingNotes;
+    const updated = await tablesDB.updateRow<SocialRow>({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.social,
+      rowId: latest.$id,
+      data: {
+        content: clean,
+        mediaUrl: null,
+        bgColor: null,
+        expiresAt,
+      },
+    });
+    if (extras.length > 0) {
+      await Promise.all(
+        extras.map((extra) =>
+          tablesDB
+            .deleteRow({
+              databaseId: APPWRITE_CONFIG.databaseId,
+              tableId: APPWRITE_CONFIG.tables.social,
+              rowId: extra.$id,
+            })
+            .catch(() => {})
+        )
+      );
+    }
+    return updated;
+  }
+
+  return await tablesDB.createRow<SocialRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.social,
+    rowId: ID.unique(),
+    data: {
+      userId,
+      type: 'notes',
+      content: clean,
+      mediaUrl: null,
+      bgColor: null,
+      expiresAt,
+    },
+  });
+}
+
+export async function createStatusPost(input: {
+  userId: string;
+  content?: string;
+  mediaUrl?: string;
+  bgColor?: string;
+}): Promise<SocialRow> {
+  const cleanContent = input.content?.trim() || '';
+  const cleanMedia = input.mediaUrl?.trim() || '';
+
+  if (!cleanContent && !cleanMedia) {
+    throw new Error('Agrega un texto o selecciona una imagen para tu estado.');
+  }
+
+  const expiresAt = new Date(Date.now() + SOCIAL_TTL_MS).toISOString();
+
+  return await tablesDB.createRow<SocialRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.social,
+    rowId: ID.unique(),
+    data: {
+      userId: input.userId,
+      type: 'status',
+      content: cleanContent || null,
+      mediaUrl: cleanMedia || null,
+      bgColor: input.bgColor?.trim() || '#1e3a8a',
+      expiresAt,
+    },
+  });
+}
+
+export async function deleteSocialRow(rowId: string): Promise<void> {
+  await tablesDB.deleteRow({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.social,
+    rowId,
+  });
+}
+
+// --- Appwrite Realtime (Mensajes, Canales, Servidores, Canales_Servidor, Miembros, Amistades, social) ---
 
 type AnyRealtimeRow =
   | MessageRow
@@ -1427,110 +1883,382 @@ type AnyRealtimeRow =
   | ServerRow
   | ServerChannelRow
   | MemberRow
-  | FriendshipRow;
+  | FriendshipRow
+  | SocialRow;
 
-export function subscribeToRealtime(params: {
+interface RealtimeSubscriber {
   onMessageEvent: (event: RealtimeResponseEvent<MessageRow>) => void;
   onChannelEvent?: (event: RealtimeResponseEvent<ChannelRow>) => void;
   onServerEvent?: (event: RealtimeResponseEvent<ServerRow>) => void;
   onServerChannelEvent?: (event: RealtimeResponseEvent<ServerChannelRow>) => void;
   onMemberEvent?: (event: RealtimeResponseEvent<MemberRow>) => void;
   onFriendshipEvent?: (event: RealtimeResponseEvent<FriendshipRow>) => void;
+  onSocialEvent?: (event: RealtimeResponseEvent<SocialRow>) => void;
   onStatusChange?: (status: RealtimeStatus) => void;
-}): () => void {
-  let subscription: RealtimeSubscription | null = null;
-  let disposed = false;
+}
 
-  ensureRealtimeLifecycleListeners();
+const realtimeSubscribers = new Set<RealtimeSubscriber>();
+let realtimeSocket: WebSocket | null = null;
+let realtimeAppConnected = false;
+let realtimeHasOpenedOnce = false;
+let realtimeReconnectAttempts = 0;
+let realtimeHeartbeatTimer: number | null = null;
+let realtimeReconnectTimer: number | null = null;
+let realtimeCurrentStatus: RealtimeStatus = 'connecting';
+const REALTIME_SUBSCRIPTION_ID = 'nexochat_main';
+const REALTIME_HEARTBEAT_MS = 20000;
 
-  if (params.onStatusChange) {
-    realtimeStatusListeners.add(params.onStatusChange);
-    params.onStatusChange('connecting');
+function notifyRealtimeStatus(next: RealtimeStatus): void {
+  realtimeCurrentStatus = next;
+  realtimeSubscribers.forEach((sub) => {
+    try {
+      sub.onStatusChange?.(next);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+function stopRealtimeHeartbeat(): void {
+  if (realtimeHeartbeatTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(realtimeHeartbeatTimer);
+    realtimeHeartbeatTimer = null;
   }
+}
 
-  const channelsToWatch = [
+function clearRealtimeReconnectTimer(): void {
+  if (realtimeReconnectTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(realtimeReconnectTimer);
+    realtimeReconnectTimer = null;
+  }
+}
+
+function startRealtimeHeartbeat(socket: WebSocket): void {
+  stopRealtimeHeartbeat();
+  if (typeof window === 'undefined') return;
+  realtimeHeartbeatTimer = window.setInterval(() => {
+    if (realtimeSocket === socket && socket.readyState === WebSocket.OPEN) {
+      try {
+        socket.send(JSON.stringify({ type: 'ping' }));
+      } catch {
+        // Ignore transient send errors
+      }
+    }
+  }, REALTIME_HEARTBEAT_MS);
+}
+
+function buildRealtimeChannels(): string[] {
+  const channels = [
     Channel.tablesdb(APPWRITE_CONFIG.databaseId)
       .table(APPWRITE_CONFIG.tables.messages)
-      .row(),
+      .row()
+      .toString(),
     Channel.tablesdb(APPWRITE_CONFIG.databaseId)
       .table(APPWRITE_CONFIG.tables.servers)
-      .row(),
+      .row()
+      .toString(),
     Channel.tablesdb(APPWRITE_CONFIG.databaseId)
       .table(APPWRITE_CONFIG.tables.serverChannels)
-      .row(),
+      .row()
+      .toString(),
     Channel.tablesdb(APPWRITE_CONFIG.databaseId)
       .table(APPWRITE_CONFIG.tables.members)
-      .row(),
+      .row()
+      .toString(),
     Channel.tablesdb(APPWRITE_CONFIG.databaseId)
       .table(APPWRITE_CONFIG.tables.friendships)
-      .row(),
+      .row()
+      .toString(),
+    Channel.tablesdb(APPWRITE_CONFIG.databaseId)
+      .table(APPWRITE_CONFIG.tables.social)
+      .row()
+      .toString(),
   ];
 
   if (isChannelsTableConfigured()) {
-    channelsToWatch.push(
+    channels.push(
       Channel.tablesdb(APPWRITE_CONFIG.databaseId)
         .table(APPWRITE_CONFIG.tables.channels)
         .row()
+        .toString()
     );
   }
 
-  realtime
-    .subscribe<AnyRealtimeRow>(channelsToWatch, (event) => {
-      if (disposed) return;
-      params.onStatusChange?.('connected');
-      const payload = event.payload as AnyRealtimeRow | undefined;
-      if (!payload) return;
+  return channels;
+}
 
+function readRealtimeSessionToken(): string | undefined {
+  const configSession = (client as unknown as { config?: { session?: string } })
+    ?.config?.session;
+  if (configSession) return configSession;
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = window.localStorage.getItem('cookieFallback');
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as Record<string, string> | null;
+    if (!parsed) return undefined;
+    return parsed[`a_session_${APPWRITE_CONFIG.projectId}`];
+  } catch {
+    return undefined;
+  }
+}
+
+function dispatchRealtimeEvent(event: RealtimeResponseEvent<AnyRealtimeRow>): void {
+  const payload = event.payload;
+  if (!payload) return;
+
+  realtimeSubscribers.forEach((sub) => {
+    try {
       switch (payload.$tableId) {
         case APPWRITE_CONFIG.tables.channels:
-          params.onChannelEvent?.(event as RealtimeResponseEvent<ChannelRow>);
+          sub.onChannelEvent?.(event as RealtimeResponseEvent<ChannelRow>);
           break;
         case APPWRITE_CONFIG.tables.servers:
-          params.onServerEvent?.(event as RealtimeResponseEvent<ServerRow>);
+          sub.onServerEvent?.(event as RealtimeResponseEvent<ServerRow>);
           break;
         case APPWRITE_CONFIG.tables.serverChannels:
-          params.onServerChannelEvent?.(
+          sub.onServerChannelEvent?.(
             event as RealtimeResponseEvent<ServerChannelRow>
           );
           break;
         case APPWRITE_CONFIG.tables.members:
-          params.onMemberEvent?.(event as RealtimeResponseEvent<MemberRow>);
+          sub.onMemberEvent?.(event as RealtimeResponseEvent<MemberRow>);
           break;
         case APPWRITE_CONFIG.tables.friendships:
-          params.onFriendshipEvent?.(
+          sub.onFriendshipEvent?.(
             event as RealtimeResponseEvent<FriendshipRow>
           );
           break;
+        case APPWRITE_CONFIG.tables.social:
+          sub.onSocialEvent?.(event as RealtimeResponseEvent<SocialRow>);
+          break;
         default:
-          params.onMessageEvent(event as RealtimeResponseEvent<MessageRow>);
+          sub.onMessageEvent(event as RealtimeResponseEvent<MessageRow>);
           break;
       }
-    })
-    .then((sub) => {
-      if (disposed) {
-        sub.unsubscribe().catch(() => {});
-      } else {
-        subscription = sub;
-        params.onStatusChange?.('connected');
+    } catch {
+      // Keep other subscribers unaffected
+    }
+  });
+}
+
+function closeRealtimeSocketSafely(): void {
+  stopRealtimeHeartbeat();
+  clearRealtimeReconnectTimer();
+  const socket = realtimeSocket;
+  realtimeAppConnected = false;
+  if (!socket) return;
+
+  if (socket.readyState === WebSocket.OPEN) {
+    realtimeSocket = null;
+    try {
+      socket.send(
+        JSON.stringify({
+          type: 'unsubscribe',
+          data: [{ subscriptionId: REALTIME_SUBSCRIPTION_ID }],
+        })
+      );
+    } catch {
+      // Ignore send errors during teardown
+    }
+    try {
+      socket.close(1000);
+    } catch {
+      // Ignore close errors
+    }
+  } else if (socket.readyState === WebSocket.CONNECTING) {
+    // Wait for handshake completion before closing so the browser never logs
+    // "WebSocket is closed before the connection is established".
+    socket.addEventListener(
+      'open',
+      () => {
+        if (realtimeSubscribers.size === 0) {
+          if (realtimeSocket === socket) {
+            realtimeSocket = null;
+          }
+          try {
+            socket.close(1000);
+          } catch {
+            // Ignore close errors
+          }
+        }
+      },
+      { once: true }
+    );
+  } else {
+    realtimeSocket = null;
+  }
+}
+
+function scheduleRealtimeReconnect(): void {
+  if (typeof window === 'undefined') return;
+  if (realtimeSubscribers.size === 0 || realtimeReconnectTimer !== null) return;
+  // Only auto-retry WebSocket if it worked at least once in this session;
+  // otherwise let ChatWorkspace run silent HTTP polling without noise.
+  if (!realtimeHasOpenedOnce) return;
+
+  const delayMs =
+    realtimeReconnectAttempts < 3
+      ? 2000
+      : realtimeReconnectAttempts < 8
+        ? 5000
+        : 15000;
+  realtimeReconnectAttempts += 1;
+
+  realtimeReconnectTimer = window.setTimeout(() => {
+    realtimeReconnectTimer = null;
+    if (realtimeSubscribers.size > 0) {
+      openRealtimeSocket();
+    }
+  }, delayMs);
+}
+
+function openRealtimeSocket(): void {
+  if (typeof WebSocket === 'undefined') {
+    notifyRealtimeStatus('error');
+    return;
+  }
+  if (realtimeSubscribers.size === 0) return;
+
+  if (
+    realtimeSocket &&
+    (realtimeSocket.readyState === WebSocket.OPEN ||
+      realtimeSocket.readyState === WebSocket.CONNECTING)
+  ) {
+    if (realtimeAppConnected) {
+      notifyRealtimeStatus('connected');
+    }
+    return;
+  }
+
+  clearRealtimeReconnectTimer();
+  notifyRealtimeStatus('connecting');
+
+  const endpoint = (APPWRITE_CONFIG.endpointRealtime || APPWRITE_CONFIG.endpoint)
+    .replace('https://', 'wss://')
+    .replace('http://', 'ws://');
+  const url = `${endpoint}/realtime?project=${encodeURIComponent(APPWRITE_CONFIG.projectId)}`;
+
+  let socket: WebSocket;
+  try {
+    socket = new WebSocket(url);
+  } catch {
+    notifyRealtimeStatus('error');
+    return;
+  }
+
+  realtimeSocket = socket;
+  let socketFailed = false;
+
+  socket.addEventListener('open', () => {
+    if (realtimeSocket !== socket) return;
+    if (realtimeSubscribers.size === 0) {
+      closeRealtimeSocketSafely();
+      return;
+    }
+    realtimeHasOpenedOnce = true;
+    realtimeReconnectAttempts = 0;
+    startRealtimeHeartbeat(socket);
+  });
+
+  socket.addEventListener('message', (rawEvent) => {
+    if (realtimeSocket !== socket) return;
+    try {
+      const msg = JSON.parse(String(rawEvent.data)) as {
+        type?: string;
+        data?: {
+          user?: unknown;
+          events?: string[];
+          channels?: string[];
+          timestamp?: string;
+          payload?: AnyRealtimeRow;
+          subscriptions?: string[];
+        };
+      };
+
+      if (!msg?.type) return;
+
+      if (msg.type === 'connected') {
+        const session = readRealtimeSessionToken();
+        if (session && !msg.data?.user && socket.readyState === WebSocket.OPEN) {
+          socket.send(
+            JSON.stringify({
+              type: 'authentication',
+              data: { session },
+            })
+          );
+        }
+        realtimeAppConnected = true;
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(
+            JSON.stringify({
+              type: 'subscribe',
+              data: [
+                {
+                  subscriptionId: REALTIME_SUBSCRIPTION_ID,
+                  channels: buildRealtimeChannels(),
+                  queries: [],
+                },
+              ],
+            })
+          );
+        }
+        notifyRealtimeStatus('connected');
+      } else if (msg.type === 'event' && msg.data?.payload) {
+        notifyRealtimeStatus('connected');
+        dispatchRealtimeEvent({
+          events: msg.data.events ?? [],
+          channels: msg.data.channels ?? [],
+          timestamp: msg.data.timestamp ?? new Date().toISOString(),
+          payload: msg.data.payload,
+          subscriptions: msg.data.subscriptions ?? [REALTIME_SUBSCRIPTION_ID],
+        });
       }
-    })
-    .catch(() => {
-      realtime.disconnect().catch(() => {});
-      if (!disposed) {
-        params.onStatusChange?.('error');
-      }
-    });
+    } catch {
+      // Ignore malformed frames
+    }
+  });
+
+  socket.addEventListener('error', () => {
+    if (realtimeSocket !== socket) return;
+    socketFailed = true;
+    realtimeAppConnected = false;
+    stopRealtimeHeartbeat();
+    notifyRealtimeStatus('error');
+  });
+
+  socket.addEventListener('close', (closeEvent) => {
+    if (realtimeSocket !== socket) return;
+    realtimeSocket = null;
+    realtimeAppConnected = false;
+    stopRealtimeHeartbeat();
+
+    if (realtimeSubscribers.size === 0) return;
+
+    notifyRealtimeStatus(
+      socketFailed || !realtimeHasOpenedOnce ? 'error' : 'disconnected'
+    );
+
+    if (closeEvent.code !== 1000 && closeEvent.code !== 1008) {
+      scheduleRealtimeReconnect();
+    }
+  });
+}
+
+export function subscribeToRealtime(params: RealtimeSubscriber): () => void {
+  realtimeSubscribers.add(params);
+
+  if (realtimeSocket && realtimeSocket.readyState === WebSocket.OPEN && realtimeAppConnected) {
+    params.onStatusChange?.('connected');
+  } else {
+    params.onStatusChange?.(realtimeCurrentStatus);
+    openRealtimeSocket();
+  }
 
   return () => {
-    disposed = true;
-    if (params.onStatusChange) {
-      realtimeStatusListeners.delete(params.onStatusChange);
-    }
-    if (subscription) {
-      subscription.unsubscribe().catch(() => {});
-    }
-    if (realtimeStatusListeners.size === 0) {
-      realtime.disconnect().catch(() => {});
+    realtimeSubscribers.delete(params);
+    if (realtimeSubscribers.size === 0) {
+      closeRealtimeSocketSafely();
     }
   };
 }

@@ -5,7 +5,7 @@ import {
   Client,
   ID,
   Query,
-  Realtime,
+  Storage,
   TablesDB,
 } from 'appwrite';
 
@@ -14,6 +14,9 @@ export const APPWRITE_CONFIG = {
   endpointRealtime: 'wss://nyc.cloud.appwrite.io/v1',
   projectId: '6b231741002ab580983c',
   databaseId: '6b232c6400070465aaa1',
+  buckets: {
+    media: '6b252d0e0026e71d532d', // NexoChat_Media
+  },
   tables: {
     users: '6b2339e0003e3025c806', // @Usuarios
     messages: '6b233a19002e8400a915', // Mensajes
@@ -22,6 +25,7 @@ export const APPWRITE_CONFIG = {
     serverChannels: '6b2406b10016fa743db0', // Canales_Servidor
     members: '6b24077e003b51673d49', // Miembros
     friendships: '6b2438ab00259208e396', // Amistades
+    social: '6b252b4a0024673cb68e', // social (status | notes)
   },
 } as const;
 
@@ -37,7 +41,7 @@ export const client = new Client()
 
 export const account = new Account(client);
 export const tablesDB = new TablesDB(client);
-export const realtime = new Realtime(client);
+export const storage = new Storage(client);
 
 export { AppwriteException, Channel, ID, Query };
 

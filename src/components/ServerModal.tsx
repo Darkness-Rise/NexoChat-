@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { KeyRound, Loader2, Plus, Server, X } from 'lucide-react';
 import { formatAppwriteError, type FormattedAppwriteError } from '../lib/appwrite';
+import { useResolvedMediaUrl } from '../lib/useResolvedMediaUrl';
 import { createServer, joinServerByInviteCode } from '../services/nexoService';
 import type {
   ServerChannelRow,
@@ -109,7 +110,9 @@ export function ServerModal({
   };
 
   const cleanIcon = iconUrl.trim();
-  const showPreviewImage = Boolean(cleanIcon && !iconFailed);
+  const { src: resolvedIconSrc, markFailed: markResolvedIconFailed } =
+    useResolvedMediaUrl(cleanIcon);
+  const showPreviewImage = Boolean(resolvedIconSrc && !iconFailed);
 
   return (
     <div
@@ -171,10 +174,13 @@ export function ServerModal({
             <div className="flex items-center gap-3.5 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
               {showPreviewImage ? (
                 <img
-                  src={cleanIcon}
+                  src={resolvedIconSrc!}
                   alt="Vista previa del icono"
                   referrerPolicy="no-referrer"
-                  onError={() => setIconFailed(true)}
+                  onError={() => {
+                    markResolvedIconFailed();
+                    setIconFailed(true);
+                  }}
                   className="h-12 w-12 shrink-0 rounded-2xl border border-slate-200 object-cover dark:border-slate-700"
                 />
               ) : (

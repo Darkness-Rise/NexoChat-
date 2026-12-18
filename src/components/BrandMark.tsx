@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useResolvedMediaUrl } from '../lib/useResolvedMediaUrl';
 
 export function BrandMark({ className = 'h-7 w-7' }: { className?: string }) {
   return (
@@ -51,34 +51,37 @@ function getInitials(label: string): string {
 interface UserAvatarProps {
   name: string;
   avatarUrl?: string | null;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'md' | 'lg' | 'fill';
+  rounded?: 'lg' | 'full';
 }
 
-export function UserAvatar({ name, avatarUrl, size = 'md' }: UserAvatarProps) {
-  const [imgFailed, setImgFailed] = useState(false);
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [avatarUrl]);
+export function UserAvatar({
+  name,
+  avatarUrl,
+  size = 'md',
+  rounded = 'lg',
+}: UserAvatarProps) {
+  const { src: resolvedSrc, markFailed } = useResolvedMediaUrl(avatarUrl);
 
   const sizeClass =
     size === 'sm'
       ? 'h-8 w-8 text-xs'
       : size === 'lg'
         ? 'h-14 w-14 text-base'
-        : 'h-9 w-9 text-xs';
+        : size === 'fill'
+          ? 'h-full w-full text-sm'
+          : 'h-9 w-9 text-xs';
 
-  const cleanUrl = avatarUrl?.trim();
-  const showImage = Boolean(cleanUrl && !imgFailed);
+  const radiusClass = rounded === 'full' ? 'rounded-full' : 'rounded-lg';
 
-  if (showImage) {
+  if (resolvedSrc) {
     return (
       <img
-        src={cleanUrl!}
+        src={resolvedSrc}
         alt={`Avatar de ${name}`}
         referrerPolicy="no-referrer"
-        onError={() => setImgFailed(true)}
-        className={`${sizeClass} shrink-0 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800`}
+        onError={markFailed}
+        className={`${sizeClass} ${radiusClass} shrink-0 object-cover border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800`}
       />
     );
   }
@@ -86,7 +89,7 @@ export function UserAvatar({ name, avatarUrl, size = 'md' }: UserAvatarProps) {
   return (
     <div
       aria-label={`Avatar de ${name}`}
-      className={`${sizeClass} ${getToneForName(name)} shrink-0 rounded-lg font-display font-semibold flex items-center justify-center select-none`}
+      className={`${sizeClass} ${radiusClass} ${getToneForName(name)} shrink-0 font-display font-semibold flex items-center justify-center select-none`}
     >
       {getInitials(name)}
     </div>

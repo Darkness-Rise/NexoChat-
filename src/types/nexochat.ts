@@ -6,8 +6,8 @@ export interface UserProfileRow extends Models.Row {
   displayName: string;
   bio?: string | null;
   avatarUrl?: string | null;
+  bannerUrl?: string | null;
   profileCompleted: boolean;
-  updatedAt: string;
 }
 
 export interface ChannelRow extends Models.Row {
@@ -87,5 +87,16 @@ export type ActiveConversation =
       chatId: string;
       peer: UserProfileRow;
     };
+
+export type SocialPostType = 'status' | 'notes';
+
+export interface SocialRow extends Models.Row {
+  userId: string;
+  type: SocialPostType | string;
+  content?: string | null;
+  mediaUrl?: string | null;
+  bgColor?: string | null;
+  expiresAt: string;
+}
 
 export type RealtimeStatus = 'connecting' | 'connected' | 'disconnected' | 'error';

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -6,7 +6,9 @@ import {
   CheckCircle2,
   Copy,
   Crown,
+  Eye,
   Hash,
+  ImagePlus,
   KeyRound,
   Loader2,
   Megaphone,
@@ -21,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatAppwriteError, type FormattedAppwriteError } from '../lib/appwrite';
+import { useResolvedMediaUrl } from '../lib/useResolvedMediaUrl';
 import {
   checkInviteCodeAvailability,
   createServerChannel,
@@ -36,6 +39,7 @@ import {
   updateServerChannel,
   updateServerInviteCode,
   updateServerOverview,
+  uploadMedia,
   validateInviteCodeFormat,
 } from '../services/nexoService';
 import type {
@@ -43,18 +47,23 @@ import type {
   ServerMemberWithProfile,
   ServerRole,
   ServerRow,
+  UserProfileRow,
 } from '../types/nexochat';
 import { UserAvatar } from './BrandMark';
 import { ErrorBanner } from './ErrorBanner';
+import { ImageCropEditorModal } from './ImageCropEditorModal';
+import { ProfileAvatarViewerModal } from './ProfileAvatarViewerModal';
 
 interface ServerSettingsViewProps {
   server: ServerRow;
   currentUserUid: string;
+  currentUserProfile?: UserProfileRow;
   currentUserRole: ServerRole | string;
   channels: ServerChannelRow[];
   onServerUpdated: (updated: ServerRow) => void;
   onServerDeleted: (serverId: string) => void;
   onChannelsChanged: (channels: ServerChannelRow[]) => void;
+  onSelectMemberProfile?: (user: UserProfileRow, role?: ServerRole | string) => void;
   onClose: () => void;
 }
 
@@ -118,11 +127,13 @@ function getRoleMeta(role: string): {
 export function ServerSettingsView({
   server,
   currentUserUid,
+  currentUserProfile,
   currentUserRole,
   channels: initialChannels,
   onServerUpdated,
   onServerDeleted,
   onChannelsChanged,
+  onSelectMemberProfile,
   onClose,
 }: ServerSettingsViewProps) {
   const effectiveRole: ServerRole =
@@ -145,6 +156,10 @@ export function ServerSettingsView({
   const [iconUrl, setIconUrl] = useState(server.iconUrl || '');
   const [iconFailed, setIconFailed] = useState(false);
   const [savingOverview, setSavingOverview] = useState(false);
+  const [uploadingIcon, setUploadingIcon] = useState(false);
+  const [pendingIconFile, setPendingIconFile] = useState<File | null>(null);
+  const [viewingServerIcon, setViewingServerIcon] = useState(false);
+  const serverIconInputRef = useRef<HTMLInputElement | null>(null);
   const [overviewSavedMsg, setOverviewSavedMsg] = useState(false);
 
   // 2. Invitaciones
@@ -192,13 +207,18 @@ export function ServerSettingsView({
 
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape' && !deletingServer) {
+      if (
+        e.key === 'Escape' &&
+        !deletingServer &&
+        !pendingIconFile &&
+        !viewingServerIcon
+      ) {
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, deletingServer]);
+  }, [onClose, deletingServer, pendingIconFile, viewingServerIcon]);
 
   const loadMembers = useCallback(async () => {
     setMembersLoading(true);
@@ -294,6 +314,45 @@ export function ServerSettingsView({
       );
     } finally {
       setSavingOverview(false);
+    }
+  };
+
+  const handleServerIconFileSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !canManage || uploadingIcon || savingOverview) return;
+
+    if (!file.type.startsWith('image/')) {
+      setGlobalError({
+        title: 'Archivo no válido',
+        message: 'Selecciona una imagen válida (PNG, JPG, WebP o GIF).',
+      });
+      return;
+    }
+
+    setGlobalError(null);
+    setPendingIconFile(file);
+  };
+
+  const handleConfirmServerIconCrop = async (editedFile: File) => {
+    setUploadingIcon(true);
+    setGlobalError(null);
+    setOverviewSavedMsg(false);
+    try {
+      const uploadedUrl = await uploadMedia(editedFile);
+      setIconUrl(uploadedUrl);
+      setIconFailed(false);
+      const updated = await updateServerOverview({
+        serverId: server.$id,
+        name: name.trim() || server.name,
+        iconUrl: uploadedUrl,
+      });
+      onServerUpdated(updated);
+      setOverviewSavedMsg(true);
+      window.setTimeout(() => setOverviewSavedMsg(false), 2500);
+      setPendingIconFile(null);
+    } finally {
+      setUploadingIcon(false);
     }
   };
 
@@ -472,7 +531,9 @@ export function ServerSettingsView({
   const visibleNavItems = navItems.filter((item) => item.visible);
 
   const cleanIconPreview = iconUrl.trim();
-  const showCircularPreview = Boolean(cleanIconPreview && !iconFailed);
+  const { src: resolvedIconPreviewSrc, markFailed: markResolvedIconFailed } =
+    useResolvedMediaUrl(cleanIconPreview);
+  const showCircularPreview = Boolean(resolvedIconPreviewSrc && !iconFailed);
   const overviewHasChanges =
     name.trim() !== server.name.trim() ||
     iconUrl.trim() !== (server.iconUrl || '').trim();
@@ -658,26 +719,37 @@ export function ServerSettingsView({
               <form onSubmit={handleOverviewSubmit} className="space-y-6">
                 {/* Circular live preview */}
                 <div className="flex flex-col items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center">
-                  {showCircularPreview ? (
-                    <img
-                      src={cleanIconPreview}
-                      alt={`Icono de ${name || server.name}`}
-                      referrerPolicy="no-referrer"
-                      onError={() => setIconFailed(true)}
-                      className="h-20 w-20 shrink-0 rounded-full border border-slate-200 object-cover dark:border-slate-700"
-                    />
-                  ) : (
-                    <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-full bg-blue-600 font-display text-xl font-bold text-white">
-                      {getServerInitials(name || server.name)}
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setViewingServerIcon(true)}
+                    title="Ver icono en tamaño grande"
+                    aria-label="Ver icono del servidor en tamaño grande"
+                    className="group relative cursor-pointer rounded-full focus:outline-none transition-transform hover:scale-105"
+                  >
+                    {showCircularPreview ? (
+                      <img
+                        src={resolvedIconPreviewSrc!}
+                        alt={`Icono de ${name || server.name}`}
+                        referrerPolicy="no-referrer"
+                        onError={() => {
+                          markResolvedIconFailed();
+                          setIconFailed(true);
+                        }}
+                        className="h-20 w-20 shrink-0 rounded-full border border-slate-200 object-cover shadow-sm group-hover:ring-2 group-hover:ring-blue-500/60 dark:border-slate-700"
+                      />
+                    ) : (
+                      <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-full bg-blue-600 font-display text-xl font-bold text-white shadow-sm group-hover:ring-2 group-hover:ring-blue-500/60">
+                        {getServerInitials(name || server.name)}
+                      </div>
+                    )}
+                  </button>
 
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-display text-base font-bold text-slate-900 dark:text-white">
                       {name.trim() || server.name}
                     </p>
                     <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                      Vista previa en vivo. Si dejas la URL del icono vacía, se mostrarán las iniciales del servidor.
+                      Toca el icono para verlo en tamaño grande. Si dejas la URL vacía, se mostrarán las iniciales del servidor.
                     </p>
                   </div>
                 </div>
@@ -710,12 +782,47 @@ export function ServerSettingsView({
                   </div>
 
                   <div>
-                    <label
-                      htmlFor="overview-server-icon"
-                      className="block text-sm font-medium text-slate-700 dark:text-slate-300"
-                    >
-                      URL del icono (iconUrl)
-                    </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor="overview-server-icon"
+                        className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                      >
+                        Icono del servidor (galería o iconUrl)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setViewingServerIcon(true)}
+                          title="Ver icono en tamaño grande"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                        >
+                          <Eye className="h-3.5 w-3.5 text-blue-500" />
+                          <span>Ver icono</span>
+                        </button>
+                        <input
+                          ref={serverIconInputRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleServerIconFileSelected}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => serverIconInputRef.current?.click()}
+                          disabled={uploadingIcon || savingOverview}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-200 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                        >
+                          {uploadingIcon ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <ImagePlus className="h-3.5 w-3.5 text-blue-500" />
+                          )}
+                          <span>
+                            {uploadingIcon ? 'Subiendo...' : 'Subir desde galería'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
                     <input
                       id="overview-server-icon"
                       type="url"
@@ -726,10 +833,10 @@ export function ServerSettingsView({
                         setOverviewSavedMsg(false);
                       }}
                       placeholder="https://ejemplo.com/icono.png"
-                      className={`mt-1.5 ${INPUT_CLASS}`}
+                      className={`mt-2 ${INPUT_CLASS}`}
                     />
                     <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                      Debe comenzar por http:// o https://. Déjalo vacío para usar iniciales.
+                      Sube una imagen (máx. 5 MB) o pega un enlace http(s)://. Déjalo vacío para usar iniciales.
                     </p>
                   </div>
 
@@ -746,6 +853,7 @@ export function ServerSettingsView({
                       type="submit"
                       disabled={
                         savingOverview ||
+                        uploadingIcon ||
                         !overviewHasChanges ||
                         name.trim().length < 2
                       }
@@ -1202,13 +1310,15 @@ export function ServerSettingsView({
                     </p>
                   </div>
                 ) : (
-                  members.map(({ member, profile: userProfile }) => {
+                  members.map(({ member, profile: loadedProfile }) => {
+                    const isSelf = member.userId === currentUserUid;
+                    const userProfile =
+                      isSelf && currentUserProfile ? currentUserProfile : loadedProfile;
                     const memberRole =
                       member.userId === server.ownerId
                         ? 'owner'
                         : member.role || 'member';
                     const roleMeta = getRoleMeta(memberRole);
-                    const isSelf = member.userId === currentUserUid;
                     const displayName =
                       userProfile?.displayName ||
                       (userProfile?.username
@@ -1239,7 +1349,32 @@ export function ServerSettingsView({
                         key={member.$id}
                         className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center"
                       >
-                        <div className="flex min-w-0 items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (userProfile) {
+                              onSelectMemberProfile?.(userProfile, memberRole);
+                            } else {
+                              onSelectMemberProfile?.(
+                                {
+                                  $id: member.userId,
+                                  $sequence: '0',
+                                  $tableId: '',
+                                  $databaseId: '',
+                                  $createdAt: '',
+                                  $updatedAt: '',
+                                  $permissions: [],
+                                  uid: member.userId,
+                                  username: usernameHandle.replace(/^@/, ''),
+                                  displayName,
+                                  profileCompleted: true,
+                                },
+                                memberRole
+                              );
+                            }
+                          }}
+                          className="flex min-w-0 items-center gap-3 text-left group transition-opacity hover:opacity-90"
+                        >
                           <UserAvatar
                             name={displayName}
                             avatarUrl={userProfile?.avatarUrl}
@@ -1247,7 +1382,7 @@ export function ServerSettingsView({
                           />
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
-                              <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                              <p className="truncate text-sm font-semibold text-slate-900 dark:text-white group-hover:underline">
                                 {displayName}
                               </p>
                               <span
@@ -1267,7 +1402,7 @@ export function ServerSettingsView({
                               {isSelf ? ' · tú' : ''}
                             </p>
                           </div>
-                        </div>
+                        </button>
 
                         {(canEditRole || canKick) && (
                           <div className="flex items-center gap-2 shrink-0">
@@ -1391,6 +1526,31 @@ export function ServerSettingsView({
           )}
         </div>
       </main>
+
+      {pendingIconFile && (
+        <ImageCropEditorModal
+          file={pendingIconFile}
+          mode="icon"
+          aspectRatio="1:1"
+          circularMask
+          confirmLabel="Usar foto"
+          onConfirm={handleConfirmServerIconCrop}
+          onCancel={() => {
+            if (!uploadingIcon) setPendingIconFile(null);
+          }}
+        />
+      )}
+
+      {viewingServerIcon && (
+        <ProfileAvatarViewerModal
+          imageUrl={cleanIconPreview || null}
+          displayName={name.trim() || server.name}
+          subtitle="Icono del servidor"
+          fallbackInitials={getServerInitials(name || server.name)}
+          emptyNotice="Este servidor no tiene un icono personalizado subido."
+          onClose={() => setViewingServerIcon(false)}
+        />
+      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import type { Models } from 'appwrite';
 import {
   ArrowLeft,
@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ImagePlus,
   Info,
   Loader2,
   LogOut,
@@ -17,14 +18,20 @@ import {
   X,
 } from 'lucide-react';
 import { formatAppwriteError, type FormattedAppwriteError } from '../lib/appwrite';
+import { useResolvedMediaUrl } from '../lib/useResolvedMediaUrl';
 import {
   checkUsernameAvailability,
   normalizeUsername,
   saveUserProfile,
+  stripAvatarCacheBust,
+  uploadMedia,
   validateUsernameFormat,
+  withAvatarCacheBust,
 } from '../services/nexoService';
 import type { UserProfileRow } from '../types/nexochat';
 import { ErrorBanner } from './ErrorBanner';
+import { ImageCropEditorModal } from './ImageCropEditorModal';
+import { ProfileAvatarViewerModal } from './ProfileAvatarViewerModal';
 
 interface ProfileSettingsViewProps {
   accountUser: Models.User<Models.Preferences>;
@@ -72,11 +79,22 @@ export function ProfileSettingsView({
 
   // Draft values for inline WhatsApp-style row editing
   const [avatarDraft, setAvatarDraft] = useState(profile.avatarUrl || '');
+  const [bannerDraft, setBannerDraft] = useState(profile.bannerUrl || '');
   const [displayNameDraft, setDisplayNameDraft] = useState(profile.displayName || '');
   const [bioDraft, setBioDraft] = useState(profile.bio || '');
   const [usernameDraft, setUsernameDraft] = useState(profile.username || '');
 
   const [avatarImgFailed, setAvatarImgFailed] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
+  const [viewingAvatar, setViewingAvatar] = useState(false);
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [uploadingBanner, setUploadingBanner] = useState(false);
+  const [pendingBannerFile, setPendingBannerFile] = useState<File | null>(null);
+  const [viewingBanner, setViewingBanner] = useState(false);
+  const bannerFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [copiedUsername, setCopiedUsername] = useState(false);
   const [usernameCheck, setUsernameCheck] = useState<UsernameCheckState>({
     status: 'idle',
@@ -85,6 +103,7 @@ export function ProfileSettingsView({
   // Sync drafts when profile changes externally
   useEffect(() => {
     setAvatarDraft(profile.avatarUrl || '');
+    setBannerDraft(profile.bannerUrl || '');
     setDisplayNameDraft(profile.displayName || '');
     setBioDraft(profile.bio || '');
     setUsernameDraft(profile.username || '');
@@ -93,6 +112,12 @@ export function ProfileSettingsView({
   const previewAvatarUrl =
     editingField === 'avatar' ? avatarDraft.trim() : (profile.avatarUrl || '').trim();
 
+  const {
+    src: resolvedAvatarSrc,
+    failed: resolvedAvatarFailed,
+    markFailed: markResolvedAvatarFailed,
+  } = useResolvedMediaUrl(previewAvatarUrl);
+
   useEffect(() => {
     setAvatarImgFailed(false);
   }, [previewAvatarUrl]);
@@ -100,7 +125,7 @@ export function ProfileSettingsView({
   // Close on Escape when not actively typing inside an editor
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !pendingAvatarFile && !viewingAvatar) {
         if (editingField) {
           setEditingField(null);
           setError(null);
@@ -111,7 +136,7 @@ export function ProfileSettingsView({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [editingField, onClose]);
+  }, [editingField, onClose, pendingAvatarFile, viewingAvatar]);
 
   // Live availability check when editing @usuario
   useEffect(() => {
@@ -203,6 +228,7 @@ export function ProfileSettingsView({
       displayName?: string;
       bio?: string;
       avatarUrl?: string;
+      bannerUrl?: string;
     },
     successMessage: string
   ) => {
@@ -219,8 +245,45 @@ export function ProfileSettingsView({
           patch.avatarUrl !== undefined
             ? patch.avatarUrl
             : (profile.avatarUrl || ''),
+        bannerUrl:
+          patch.bannerUrl !== undefined
+            ? patch.bannerUrl
+            : (profile.bannerUrl || ''),
       });
-      onProfileUpdated(updated);
+      const cleanSavedAvatar = updated.avatarUrl?.trim() || '';
+      const hasExplicitAvatarChange = patch.avatarUrl !== undefined;
+      const localAvatarUrl = cleanSavedAvatar
+        ? hasExplicitAvatarChange
+          ? withAvatarCacheBust(cleanSavedAvatar)
+          : stripAvatarCacheBust(profile.avatarUrl || '') === cleanSavedAvatar
+            ? profile.avatarUrl
+            : cleanSavedAvatar
+        : updated.avatarUrl;
+
+      const cleanSavedBanner = updated.bannerUrl?.trim() || '';
+      const hasExplicitBannerChange = patch.bannerUrl !== undefined;
+      const localBannerUrl = cleanSavedBanner
+        ? hasExplicitBannerChange
+          ? withAvatarCacheBust(cleanSavedBanner)
+          : stripAvatarCacheBust(profile.bannerUrl || '') === cleanSavedBanner
+            ? profile.bannerUrl
+            : cleanSavedBanner
+        : updated.bannerUrl;
+
+      const localUpdated: UserProfileRow = {
+        ...updated,
+        avatarUrl: localAvatarUrl,
+        bannerUrl: localBannerUrl,
+      };
+
+      if (hasExplicitAvatarChange) {
+        setAvatarDraft(localAvatarUrl || '');
+      }
+      if (hasExplicitBannerChange) {
+        setBannerDraft(localBannerUrl || '');
+      }
+      setAvatarImgFailed(false);
+      onProfileUpdated(localUpdated);
       setEditingField(null);
       showSavedFeedback(successMessage);
     } catch (err) {
@@ -245,6 +308,78 @@ export function ProfileSettingsView({
   const handleRemoveAvatar = async () => {
     setAvatarDraft('');
     await persistProfilePatch({ avatarUrl: '' }, 'Foto de perfil eliminada.');
+  };
+
+  const handleBannerFileSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || uploadingBanner || saving) return;
+
+    if (!file.type.startsWith('image/')) {
+      setError({
+        title: 'Archivo no válido',
+        message: 'Selecciona una imagen válida (PNG, JPG, WebP o GIF).',
+      });
+      return;
+    }
+
+    setError(null);
+    setPendingBannerFile(file);
+  };
+
+  const handleConfirmBannerCrop = async (editedFile: File) => {
+    setUploadingBanner(true);
+    setError(null);
+    try {
+      const uploadedUrl = await uploadMedia(editedFile);
+      setBannerDraft(uploadedUrl);
+      await persistProfilePatch(
+        { bannerUrl: uploadedUrl },
+        'Banner de perfil subido y guardado.'
+      );
+      setPendingBannerFile(null);
+    } finally {
+      setUploadingBanner(false);
+    }
+  };
+
+  const handleRemoveBanner = async () => {
+    setBannerDraft('');
+    await persistProfilePatch({ bannerUrl: '' }, 'Banner de perfil eliminado.');
+  };
+
+  const handleAvatarFileSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || uploadingAvatar || saving) return;
+
+    if (!file.type.startsWith('image/')) {
+      setError({
+        title: 'Archivo no válido',
+        message: 'Selecciona una imagen válida (PNG, JPG, WebP o GIF).',
+      });
+      return;
+    }
+
+    setError(null);
+    setPendingAvatarFile(file);
+  };
+
+  const handleConfirmAvatarCrop = async (editedFile: File) => {
+    setUploadingAvatar(true);
+    setError(null);
+    try {
+      const uploadedUrl = await uploadMedia(editedFile);
+      setAvatarDraft(uploadedUrl);
+      setAvatarImgFailed(false);
+      await persistProfilePatch(
+        { avatarUrl: uploadedUrl },
+        'Foto de perfil subida desde galería y guardada.'
+      );
+      setPendingAvatarFile(null);
+    } finally {
+      setUploadingAvatar(false);
+    }
   };
 
   const handleSaveDisplayName = async (e: FormEvent) => {
@@ -289,7 +424,8 @@ export function ProfileSettingsView({
     }
   };
 
-  const showAvatarImage = Boolean(previewAvatarUrl && !avatarImgFailed);
+  const effectiveAvatarFailed = avatarImgFailed || resolvedAvatarFailed;
+  const showAvatarImage = Boolean(resolvedAvatarSrc && !effectiveAvatarFailed);
   const currentBioText = profile.bio?.trim();
 
   return (
@@ -336,13 +472,24 @@ export function ProfileSettingsView({
           <section className="flex flex-col items-center px-4 pt-6 pb-6 sm:pt-4">
             <div className="relative">
               {showAvatarImage ? (
-                <img
-                  src={previewAvatarUrl}
-                  alt={`Foto de perfil de ${profile.displayName || profile.username}`}
-                  referrerPolicy="no-referrer"
-                  onError={() => setAvatarImgFailed(true)}
-                  className="h-32 w-32 rounded-full border-2 border-slate-200 bg-slate-200 object-cover dark:border-slate-800 dark:bg-slate-800"
-                />
+                <button
+                  type="button"
+                  onClick={() => setViewingAvatar(true)}
+                  aria-label="Ver foto de perfil en grande"
+                  title="Ver foto en grande"
+                  className="group relative block rounded-full cursor-pointer focus:outline-none"
+                >
+                  <img
+                    src={resolvedAvatarSrc!}
+                    alt={`Foto de perfil de ${profile.displayName || profile.username}`}
+                    referrerPolicy="no-referrer"
+                    onError={() => {
+                      markResolvedAvatarFailed();
+                      setAvatarImgFailed(true);
+                    }}
+                    className="h-32 w-32 rounded-full border-2 border-slate-200 bg-slate-200 object-cover transition-transform duration-150 group-hover:scale-[1.02] group-hover:ring-2 group-hover:ring-blue-500/60 dark:border-slate-800 dark:bg-slate-800"
+                  />
+                </button>
               ) : (
                 <div
                   aria-label={`Iniciales de ${profile.displayName || profile.username}`}
@@ -379,17 +526,46 @@ export function ProfileSettingsView({
               @{profile.username}
             </p>
 
-            {/* Inline Photo URL Editor */}
+            {/* Inline Photo Gallery + URL Editor */}
             {editingField === 'avatar' && (
               <form
                 onSubmit={handleSaveAvatar}
                 className="mt-4 w-full rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
               >
+                <input
+                  ref={avatarFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleAvatarFileSelected}
+                  className="hidden"
+                />
+
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Subir imagen (máx. 5 MB)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => avatarFileInputRef.current?.click()}
+                    disabled={uploadingAvatar || saving}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                  >
+                    {uploadingAvatar ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ImagePlus className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {uploadingAvatar ? 'Subiendo...' : 'Subir desde galería'}
+                    </span>
+                  </button>
+                </div>
+
                 <label
                   htmlFor="wa-profile-avatar-url"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                 >
-                  URL de la foto de perfil
+                  O pega una URL de imagen
                 </label>
                 <input
                   id="wa-profile-avatar-url"
@@ -397,13 +573,12 @@ export function ProfileSettingsView({
                   value={avatarDraft}
                   onChange={(e) => setAvatarDraft(e.target.value)}
                   placeholder="https://ejemplo.com/mi-foto.jpg"
-                  autoFocus
                   className={`mt-2 ${INPUT_CLASS}`}
                 />
                 <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  {avatarImgFailed && previewAvatarUrl
+                  {effectiveAvatarFailed && previewAvatarUrl
                     ? 'No se pudo cargar esa imagen. Verifica el enlace o usa tus iniciales.'
-                    : 'Usa un enlace directo http:// o https://. Si lo dejas vacío, se mostrarán tus iniciales.'}
+                    : 'Sube una foto desde tu galería o usa un enlace http(s)://. Si lo dejas vacío, se mostrarán tus iniciales.'}
                 </p>
 
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
@@ -411,7 +586,7 @@ export function ProfileSettingsView({
                     <button
                       type="button"
                       onClick={handleRemoveAvatar}
-                      disabled={saving}
+                      disabled={saving || uploadingAvatar}
                       className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-red-200 px-3.5 py-2 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40 whitespace-nowrap shrink-0"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -428,14 +603,14 @@ export function ProfileSettingsView({
                         setEditingField(null);
                         setAvatarDraft(profile.avatarUrl || '');
                       }}
-                      disabled={saving}
+                      disabled={saving || uploadingAvatar}
                       className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
                     >
                       Cancelar
                     </button>
                     <button
                       type="submit"
-                      disabled={saving}
+                      disabled={saving || uploadingAvatar}
                       className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
                     >
                       {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -452,6 +627,60 @@ export function ProfileSettingsView({
             aria-label="Datos del perfil"
             className="divide-y divide-slate-200 border-y border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900 sm:rounded-2xl sm:border"
           >
+            {/* ROW 0: Banner del perfil */}
+            <div className="px-4 py-4 sm:px-5">
+              <div className="flex items-start gap-4">
+                <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  <ImagePlus className="h-4 w-4" />
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Banner de perfil
+                  </p>
+                  <div className="mt-1.5 h-16 w-full max-w-xs rounded-xl overflow-hidden bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 dark:from-blue-700 dark:via-indigo-800 dark:to-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs relative">
+                    {profile.bannerUrl?.trim() ? (
+                      <img
+                        src={profile.bannerUrl}
+                        alt="Banner de perfil"
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : null}
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                    Banner panorámico estilo Discord que aparece en la parte superior de tu tarjeta de perfil.
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => bannerFileInputRef.current?.click()}
+                    disabled={uploadingBanner || saving}
+                    aria-label="Cambiar banner"
+                    title="Cambiar banner"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                  >
+                    {uploadingBanner ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" />
+                    ) : (
+                      <ImagePlus className="h-3.5 w-3.5 text-blue-500" />
+                    )}
+                    <span>{uploadingBanner ? 'Subiendo...' : 'Cambiar banner'}</span>
+                  </button>
+
+                  <input
+                    ref={bannerFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleBannerFileSelected}
+                    className="hidden"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* ROW 1: Nombre visible */}
             <div className="px-4 py-4 sm:px-5">
               <div className="flex items-start gap-4">
@@ -816,6 +1045,42 @@ export function ProfileSettingsView({
           </section>
         </div>
       </main>
+
+      {pendingAvatarFile && (
+        <ImageCropEditorModal
+          file={pendingAvatarFile}
+          mode="avatar"
+          aspectRatio="1:1"
+          circularMask
+          confirmLabel="Usar foto"
+          onConfirm={handleConfirmAvatarCrop}
+          onCancel={() => {
+            if (!uploadingAvatar) setPendingAvatarFile(null);
+          }}
+        />
+      )}
+
+      {pendingBannerFile && (
+        <ImageCropEditorModal
+          file={pendingBannerFile}
+          mode="status"
+          aspectRatio="free"
+          confirmLabel="Usar banner"
+          onConfirm={handleConfirmBannerCrop}
+          onCancel={() => {
+            if (!uploadingBanner) setPendingBannerFile(null);
+          }}
+        />
+      )}
+
+      {viewingAvatar && showAvatarImage && previewAvatarUrl && (
+        <ProfileAvatarViewerModal
+          imageUrl={previewAvatarUrl}
+          displayName={profile.displayName || profile.username}
+          username={profile.username}
+          onClose={() => setViewingAvatar(false)}
+        />
+      )}
     </div>
   );
 }
