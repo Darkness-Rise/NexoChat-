@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
   AlertCircle,
   ArrowDown,
+  ArrowUp,
   Check,
   CheckCheck,
   Clock,
@@ -266,22 +267,28 @@ export function MessageFeed({
           ) : (
             <div className={compactMessages ? 'space-y-1' : 'space-y-2'}>
               {hasMoreMessages && onLoadOlder && !searchQuery.trim() && (
-                <div className="mb-3 flex justify-center">
-                  <button
-                    type="button"
-                    onClick={onLoadOlder}
-                    disabled={loadingOlderMessages}
-                    className="theme-btn-soft theme-focus-ring inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium text-slate-700 disabled:cursor-not-allowed disabled:opacity-60 dark:text-slate-200"
-                  >
-                    {loadingOlderMessages && (
-                      <Loader2 className="theme-accent-text h-3.5 w-3.5 animate-spin" />
-                    )}
-                    <span>
-                      {loadingOlderMessages
-                        ? 'Cargando mensajes anteriores...'
-                        : 'Cargar mensajes anteriores'}
-                    </span>
-                  </button>
+                <div className="my-3 flex flex-col items-center justify-center gap-2">
+                  {loadingOlderMessages ? (
+                    <div className="flex flex-col items-center gap-1.5 py-1">
+                      <div className="inline-flex items-center gap-2 rounded-full border border-slate-700/60 bg-slate-800/80 px-4 py-1.5 text-xs font-medium text-slate-200 shadow-sm backdrop-blur-sm">
+                        <Loader2 className="theme-accent-text h-3.5 w-3.5 animate-spin" />
+                        <span>Cargando mensajes anteriores...</span>
+                      </div>
+                      <div className="h-0.5 w-28 overflow-hidden rounded-full bg-slate-800">
+                        <div className="h-full w-full theme-accent-solid animate-pulse" />
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onLoadOlder}
+                      className="theme-btn-soft theme-focus-ring group inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium text-slate-300 transition-all hover:scale-102"
+                      title="Desliza hacia arriba o pulsa aquí para cargar mensajes anteriores"
+                    >
+                      <ArrowUp className="theme-accent-text h-3.5 w-3.5 transition-transform group-hover:-translate-y-0.5" />
+                      <span>Cargar mensajes anteriores</span>
+                    </button>
+                  )}
                 </div>
               )}
 

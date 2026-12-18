@@ -134,6 +134,11 @@ import {
   type ReplyQuote,
   type WorkspaceScope,
 } from './chat/chatHelpers';
+import {
+  enqueueOfflineMessage,
+  removeOfflineMessage,
+  getOfflineMessagesForChat,
+} from './chat/offlineQueue';
 
 interface ChatWorkspaceProps {
   accountUser: Models.User<Models.Preferences>;
@@ -221,7 +226,6 @@ export function ChatWorkspace({
   const [addFriendError, setAddFriendError] =
     useState<FormattedAppwriteError | null>(null);
 
-  const OFFLINE_QUEUE_STORAGE_KEY = 'nexochat_offline_message_queue_v1';
   const [unreadCountsByThread, setUnreadCountsByThread] = useState<
     Record<string, number>
   >({});
@@ -314,6 +318,18 @@ export function ChatWorkspace({
   const isNearBottomRef = useRef(true);
   const prevLastMsgIdRef = useRef<string | null>(null);
   const prevChatIdForScrollRef = useRef<string | null>(null);
+  const loadOlderMessagesRef = useRef<() => void>(() => {});
+  const dispatchOptimisticMessageRef = useRef<
+    (params: {
+      tempId: string;
+      chatId: string;
+      type: ActiveConversation['type'];
+      receiverId?: string;
+      rawBody: string;
+      reply: ReplyQuote | null;
+      imageFile: File | null;
+    }) => Promise<void>
+  >(async () => {});
 
   // Realtime WebSocket state
   const [realtimeStatus, setRealtimeStatus] =
@@ -615,7 +631,17 @@ export function ChatWorkspace({
     if (nearBottom) {
       setUnreadBelowCount(0);
     }
-  }, []);
+
+    // Auto-trigger loading older messages when user scrolls or pulls near top (<80px)
+    if (
+      el.scrollTop < 80 &&
+      messagesHasMore &&
+      !loadingOlderMessages &&
+      !inChatSearchQuery.trim()
+    ) {
+      loadOlderMessagesRef.current();
+    }
+  }, [messagesHasMore, loadingOlderMessages, inChatSearchQuery]);
 
   const handleJumpToBottom = useCallback(() => {
     isNearBottomRef.current = true;
@@ -1108,9 +1134,52 @@ export function ChatWorkspace({
         });
         if (!isMountedRef.current || activeChatIdRef.current !== chatId) return;
 
+        // Restore offline failed/queued messages for this chat if any
+        const offlineItems = getOfflineMessagesForChat(chatId);
+        let finalMessages = page.messages;
+        if (offlineItems.length > 0) {
+          const offlineMeta: Record<string, ClientMessageMeta> = {};
+          const offlineRows: MessageRow[] = [];
+          for (const item of offlineItems) {
+            failedPayloadsRef.current.set(item.tempId, {
+              chatId: item.chatId,
+              type: item.type,
+              receiverId: item.receiverId,
+              rawBody: item.rawBody,
+              reply: item.reply,
+              imageFile: null,
+            });
+            offlineMeta[item.tempId] = {
+              status: 'failed',
+              error: 'Pendiente de envío offline. Reintentará automáticamente.',
+            };
+            const previewText = composeMessageWithExtras({
+              text: item.rawBody,
+              reply: item.reply,
+              imageUrl: null,
+            });
+            offlineRows.push({
+              $id: item.tempId,
+              $sequence: '0',
+              $tableId: '',
+              $databaseId: '',
+              $createdAt: item.createdAt,
+              $updatedAt: item.createdAt,
+              $permissions: [],
+              chatId: item.chatId,
+              senderId: item.senderId || profile.uid,
+              senderUsername: item.senderUsername || profile.username,
+              text: previewText || item.rawBody,
+              createdAt: item.createdAt,
+            });
+          }
+          setClientMessageMeta((prev) => ({ ...prev, ...offlineMeta }));
+          finalMessages = mergeUniqueMessages(page.messages, offlineRows);
+        }
+
         if (silent) {
           setMessages((prev) => {
-            const merged = mergeUniqueMessages(prev, page.messages);
+            const merged = mergeUniqueMessages(prev, finalMessages);
             if (
               prev.length === merged.length &&
               prev.every(
@@ -1124,7 +1193,7 @@ export function ChatWorkspace({
             return merged;
           });
         } else {
-          setMessages(page.messages);
+          setMessages(finalMessages);
           setMessagesHasMore(page.hasMore);
           setMessagesCursor(page.nextCursor);
         }
@@ -1140,7 +1209,7 @@ export function ChatWorkspace({
         }
       }
     },
-    [mergeUniqueMessages]
+    [mergeUniqueMessages, profile.uid, profile.username]
   );
 
   const loadOlderMessages = useCallback(async () => {
@@ -1148,6 +1217,10 @@ export function ChatWorkspace({
     if (!chatId || !messagesHasMore || !messagesCursor || loadingOlderMessages) {
       return;
     }
+
+    const container = scrollContainerRef.current;
+    const prevScrollHeight = container ? container.scrollHeight : 0;
+    const prevScrollTop = container ? container.scrollTop : 0;
 
     setLoadingOlderMessages(true);
     setMessagesError(null);
@@ -1164,6 +1237,15 @@ export function ChatWorkspace({
       setMessages((prev) => mergeUniqueMessages(page.messages, prev));
       setMessagesHasMore(page.hasMore);
       setMessagesCursor(page.nextCursor);
+
+      // Preserve exact scroll position so user doesn't jump
+      requestAnimationFrame(() => {
+        if (scrollContainerRef.current && prevScrollHeight > 0) {
+          const newScrollHeight = scrollContainerRef.current.scrollHeight;
+          const addedHeight = newScrollHeight - prevScrollHeight;
+          scrollContainerRef.current.scrollTop = prevScrollTop + addedHeight;
+        }
+      });
     } catch (err) {
       skipNextAutoScrollRef.current = false;
       if (isMountedRef.current && activeChatIdRef.current === chatId) {
@@ -1182,6 +1264,7 @@ export function ChatWorkspace({
     loadingOlderMessages,
     mergeUniqueMessages,
   ]);
+  loadOlderMessagesRef.current = loadOlderMessages;
 
   const syncUnreadMessages = useCallback(async () => {
     const targets: Array<{
@@ -1306,109 +1389,57 @@ export function ChatWorkspace({
     loadSocialRows();
   }, [loadSocialRows]);
 
-  // Load any offline failed message payloads from localStorage on mount
+  // Auto-retry offline queue when network comes back online or periodically when online
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const raw = window.localStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Array<{
-        tempId: string;
-        chatId: string;
-        type: ActiveConversation['type'];
-        receiverId?: string;
-        rawBody: string;
-        reply: ReplyQuote | null;
-      }>;
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const restoredMeta: Record<string, ClientMessageMeta> = {};
-        const restoredRows: MessageRow[] = [];
-        const nowIso = new Date().toISOString();
+    let retrying = false;
+    const retryAllPendingInActiveChat = async () => {
+      if (retrying || !navigator.onLine) return;
+      const currentChatId = activeChatIdRef.current;
+      if (!currentChatId) return;
 
-        for (const item of parsed) {
-          failedPayloadsRef.current.set(item.tempId, {
-            chatId: item.chatId,
-            type: item.type,
-            receiverId: item.receiverId,
-            rawBody: item.rawBody,
-            reply: item.reply,
-            imageFile: null,
-          });
-          restoredMeta[item.tempId] = {
-            status: 'failed',
-            error: 'Guardado offline. Toca Reintentar cuando tengas conexión.',
-          };
-          const previewText = composeMessageWithExtras({
-            text: item.rawBody,
-            reply: item.reply,
-            imageUrl: null,
-          });
-          restoredRows.push({
-            $id: item.tempId,
-            $sequence: '0',
-            $tableId: '',
-            $databaseId: '',
-            $createdAt: nowIso,
-            $updatedAt: nowIso,
-            $permissions: [],
-            chatId: item.chatId,
-            senderId: profile.uid,
-            senderUsername: profile.username,
-            text: previewText || item.rawBody,
-            createdAt: nowIso,
-          });
-        }
+      const offlineInActive = getOfflineMessagesForChat(currentChatId);
+      if (offlineInActive.length === 0) return;
 
-        setClientMessageMeta((prev) => ({ ...prev, ...restoredMeta }));
-        setMessages((prev) => [...prev, ...restoredRows]);
-        pushToast('info', 'Se recuperaron mensajes pendientes de envío offline.');
+      retrying = true;
+      pushToast('info', 'Conexión detectada. Reintentando envíos pendientes...');
+
+      for (const item of offlineInActive) {
+        if (!isMountedRef.current || activeChatIdRef.current !== currentChatId) break;
+        const payload = failedPayloadsRef.current.get(item.tempId) || {
+          chatId: item.chatId,
+          type: item.type,
+          receiverId: item.receiverId,
+          rawBody: item.rawBody,
+          reply: item.reply,
+          imageFile: null,
+        };
+        await dispatchOptimisticMessageRef.current({
+          tempId: item.tempId,
+          ...payload,
+        });
       }
-    } catch {
-      // Ignore parse failure
-    }
-  }, [profile.uid, pushToast]);
-
-  // Sync offline queue to localStorage whenever failed payloads change
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const serializable = Array.from(failedPayloadsRef.current.entries()).map(
-        ([tempId, val]) => ({
-          tempId,
-          chatId: val.chatId,
-          type: val.type,
-          receiverId: val.receiverId,
-          rawBody: val.rawBody,
-          reply: val.reply,
-        })
-      );
-      if (serializable.length > 0) {
-        window.localStorage.setItem(
-          OFFLINE_QUEUE_STORAGE_KEY,
-          JSON.stringify(serializable)
-        );
-      } else {
-        window.localStorage.removeItem(OFFLINE_QUEUE_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore quota restrictions
-    }
-  }, [clientMessageMeta]);
-
-  // Auto-retry offline queue when network comes back online
-  useEffect(() => {
-    const handleOnline = () => {
-      pushToast('success', 'Conexión restablecida. Reintentando envíos pendientes...');
-      for (const tempId of failedPayloadsRef.current.keys()) {
-        const msg = messages.find((m) => m.$id === tempId);
-        if (msg) {
-          handleRetryMessage(msg);
-        }
-      }
+      retrying = false;
     };
+
+    const handleOnline = () => {
+      void retryAllPendingInActiveChat();
+    };
+
     window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
-  }, [messages]);
+    const retryInterval = window.setInterval(() => {
+      if (navigator.onLine && activeChatIdRef.current) {
+        const pending = getOfflineMessagesForChat(activeChatIdRef.current);
+        if (pending.length > 0) {
+          void retryAllPendingInActiveChat();
+        }
+      }
+    }, 12000);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.clearInterval(retryInterval);
+    };
+  }, [pushToast]);
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -2571,6 +2602,7 @@ export function ChatWorkspace({
             });
 
       failedPayloadsRef.current.delete(tempId);
+      removeOfflineMessage(tempId);
       if (!isMountedRef.current) return;
 
       setClientMessageMeta((prev) => {
@@ -2595,6 +2627,17 @@ export function ChatWorkspace({
         reply,
         imageFile,
       });
+      enqueueOfflineMessage({
+        tempId,
+        chatId,
+        type,
+        senderId: profile.uid,
+        senderUsername: profile.username,
+        receiverId,
+        rawBody,
+        reply,
+        createdAt: new Date().toISOString(),
+      });
       if (!isMountedRef.current) return;
       setClientMessageMeta((prev) => ({
         ...prev,
@@ -2608,6 +2651,7 @@ export function ChatWorkspace({
       }
     }
   };
+  dispatchOptimisticMessageRef.current = dispatchOptimisticMessage;
 
   const submitMessage = async () => {
     const rawBody = composerText.trim();
@@ -2715,34 +2759,13 @@ export function ChatWorkspace({
 
   const handleDiscardMessage = (messageId: string) => {
     failedPayloadsRef.current.delete(messageId);
+    removeOfflineMessage(messageId);
     setClientMessageMeta((prev) => {
       const next = { ...prev };
       delete next[messageId];
       return next;
     });
     setMessages((prev) => prev.filter((m) => m.$id !== messageId));
-    try {
-      const serializable = Array.from(failedPayloadsRef.current.entries()).map(
-        ([tempId, val]) => ({
-          tempId,
-          chatId: val.chatId,
-          type: val.type,
-          receiverId: val.receiverId,
-          rawBody: val.rawBody,
-          reply: val.reply,
-        })
-      );
-      if (serializable.length > 0) {
-        window.localStorage.setItem(
-          OFFLINE_QUEUE_STORAGE_KEY,
-          JSON.stringify(serializable)
-        );
-      } else {
-        window.localStorage.removeItem(OFFLINE_QUEUE_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore
-    }
   };
 
   const handleComposerSubmit = async (e: FormEvent) => {
