@@ -71,6 +71,7 @@ import {
   sendMessage,
   subscribeToRealtime,
   updateMessageRow,
+  updateUserLastReadJson,
   uploadMedia,
   validateUsernameFormat,
 } from '../services/nexoService';
@@ -121,8 +122,11 @@ import {
   getMessageTimestampMs,
   getServerInitials,
   loadLastReadMap,
+  mergeLastReadMaps,
+  parseLastReadJson,
   parseMessageContent,
   saveLastReadMap,
+  serializeLastReadMapToIsoJson,
   type FriendSocialTrayItem,
   type FriendsTab,
   type HomeTab,
@@ -388,16 +392,181 @@ export function ChatWorkspace({
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const lastReadMapRef = useRef<LastReadMap>(loadLastReadMap(profile.uid));
+  const lastReadMapRef = useRef<LastReadMap>(
+    mergeLastReadMaps(
+      loadLastReadMap(profile.uid),
+      parseLastReadJson(profile.lastReadJson)
+    )
+  );
+  const lastReadSyncTimerRef = useRef<number | null>(null);
+  const lastReadDirtyRef = useRef<boolean>(false);
+  const lastReadSyncInFlightRef = useRef<boolean>(false);
+  const lastReadResyncQueuedRef = useRef<boolean>(false);
+  const lastSyncedLastReadJsonRef = useRef<string>(
+    serializeLastReadMapToIsoJson(parseLastReadJson(profile.lastReadJson))
+  );
+  const lastReadProfileUidRef = useRef<string>(profile.uid);
+  lastReadProfileUidRef.current = profile.uid;
+  const lastReadProfileRowIdRef = useRef<string>(profile.$id);
+  lastReadProfileRowIdRef.current = profile.$id;
+  const mergedLastReadUidRef = useRef<string | null>(null);
+  const prevActiveThreadKeyRef = useRef<string | null>(activeThreadKey);
+  const prevMobileShowChatRef = useRef<boolean>(mobileShowChat);
   const unreadMsgsByThreadRef = useRef<Record<string, Record<string, number>>>(
     {}
   );
 
+  const flushLastReadSync = useCallback(async () => {
+    if (lastReadSyncTimerRef.current !== null) {
+      window.clearTimeout(lastReadSyncTimerRef.current);
+      lastReadSyncTimerRef.current = null;
+    }
+    if (!lastReadDirtyRef.current) return;
+
+    const serialized = serializeLastReadMapToIsoJson(lastReadMapRef.current);
+    if (serialized === lastSyncedLastReadJsonRef.current) {
+      lastReadDirtyRef.current = false;
+      return;
+    }
+
+    if (lastReadSyncInFlightRef.current) {
+      lastReadResyncQueuedRef.current = true;
+      return;
+    }
+
+    const rowId = lastReadProfileRowIdRef.current;
+    const uid = lastReadProfileUidRef.current;
+    if (!rowId || !uid) return;
+
+    lastReadSyncInFlightRef.current = true;
+    lastReadDirtyRef.current = false;
+
+    try {
+      await updateUserLastReadJson(rowId, serialized);
+      if (lastReadProfileUidRef.current === uid) {
+        lastSyncedLastReadJsonRef.current = serialized;
+      }
+    } catch {
+      if (lastReadProfileUidRef.current === uid) {
+        lastReadDirtyRef.current = true;
+      }
+    } finally {
+      lastReadSyncInFlightRef.current = false;
+      if (
+        lastReadResyncQueuedRef.current &&
+        lastReadProfileUidRef.current === uid
+      ) {
+        lastReadResyncQueuedRef.current = false;
+        if (lastReadDirtyRef.current) {
+          void flushLastReadSyncRef.current();
+        }
+      }
+    }
+  }, []);
+
+  const flushLastReadSyncRef = useRef<() => Promise<void>>(flushLastReadSync);
+  flushLastReadSyncRef.current = flushLastReadSync;
+
+  const scheduleLastReadSync = useCallback((delayMs = 3500) => {
+    const serialized = serializeLastReadMapToIsoJson(lastReadMapRef.current);
+    if (serialized === lastSyncedLastReadJsonRef.current) {
+      if (lastReadSyncTimerRef.current !== null) {
+        window.clearTimeout(lastReadSyncTimerRef.current);
+        lastReadSyncTimerRef.current = null;
+      }
+      lastReadDirtyRef.current = false;
+      return;
+    }
+
+    lastReadDirtyRef.current = true;
+    if (lastReadSyncTimerRef.current !== null) {
+      window.clearTimeout(lastReadSyncTimerRef.current);
+    }
+    lastReadSyncTimerRef.current = window.setTimeout(() => {
+      lastReadSyncTimerRef.current = null;
+      void flushLastReadSyncRef.current();
+    }, delayMs);
+  }, []);
+
   useEffect(() => {
-    lastReadMapRef.current = loadLastReadMap(profile.uid);
-    unreadMsgsByThreadRef.current = {};
-    setUnreadCountsByThread({});
-  }, [profile.uid]);
+    const remote = parseLastReadJson(profile.lastReadJson);
+    const remoteSerialized = serializeLastReadMapToIsoJson(remote);
+    const isDifferentUser = mergedLastReadUidRef.current !== profile.uid;
+
+    if (isDifferentUser) {
+      if (lastReadSyncTimerRef.current !== null) {
+        window.clearTimeout(lastReadSyncTimerRef.current);
+        lastReadSyncTimerRef.current = null;
+      }
+      lastReadDirtyRef.current = false;
+      lastReadResyncQueuedRef.current = false;
+
+      const local = loadLastReadMap(profile.uid);
+      const merged = mergeLastReadMaps(local, remote);
+      const mergedSerialized = serializeLastReadMapToIsoJson(merged);
+
+      lastReadMapRef.current = merged;
+      lastSyncedLastReadJsonRef.current = remoteSerialized;
+      mergedLastReadUidRef.current = profile.uid;
+      saveLastReadMap(profile.uid, merged);
+
+      unreadMsgsByThreadRef.current = {};
+      setUnreadCountsByThread({});
+
+      if (mergedSerialized !== remoteSerialized) {
+        scheduleLastReadSync(3500);
+      }
+      return;
+    }
+
+    if (remoteSerialized !== lastSyncedLastReadJsonRef.current) {
+      const merged = mergeLastReadMaps(
+        mergeLastReadMaps(lastReadMapRef.current, loadLastReadMap(profile.uid)),
+        remote
+      );
+      const mergedSerialized = serializeLastReadMapToIsoJson(merged);
+      lastReadMapRef.current = merged;
+      lastSyncedLastReadJsonRef.current = remoteSerialized;
+      saveLastReadMap(profile.uid, merged);
+
+      if (mergedSerialized !== remoteSerialized) {
+        scheduleLastReadSync(3500);
+      }
+    }
+  }, [profile.uid, profile.lastReadJson, scheduleLastReadSync]);
+
+  // Flush pending lastReadJson writes when leaving a room or hiding/unloading the tab
+  useEffect(() => {
+    const leftThread =
+      prevActiveThreadKeyRef.current !== null &&
+      prevActiveThreadKeyRef.current !== activeThreadKey;
+    const closedMobileChat =
+      prevMobileShowChatRef.current && !mobileShowChat;
+
+    if (leftThread || closedMobileChat) {
+      void flushLastReadSync();
+    }
+
+    prevActiveThreadKeyRef.current = activeThreadKey;
+    prevMobileShowChatRef.current = mobileShowChat;
+  }, [activeThreadKey, mobileShowChat, flushLastReadSync]);
+
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      void flushLastReadSyncRef.current();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushLastReadSyncRef.current();
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id);
@@ -487,13 +656,14 @@ export function ChatWorkspace({
           [threadKey]: nextTs,
         };
         saveLastReadMap(profile.uid, lastReadMapRef.current);
+        scheduleLastReadSync(3500);
       }
       if (unreadMsgsByThreadRef.current[threadKey]) {
         delete unreadMsgsByThreadRef.current[threadKey];
         recomputeUnreadCounts();
       }
     },
-    [profile.uid, recomputeUnreadCounts]
+    [profile.uid, recomputeUnreadCounts, scheduleLastReadSync]
   );
 
   const handleClearLocalReadCache = useCallback(() => {
@@ -504,6 +674,11 @@ export function ChatWorkspace({
     } catch {
       // Ignore storage failures
     }
+    if (lastReadSyncTimerRef.current !== null) {
+      window.clearTimeout(lastReadSyncTimerRef.current);
+      lastReadSyncTimerRef.current = null;
+    }
+    lastReadDirtyRef.current = false;
     lastReadMapRef.current = {};
     unreadMsgsByThreadRef.current = {};
     recomputeUnreadCounts();
@@ -1060,16 +1235,30 @@ export function ChatWorkspace({
           );
           if (currentUidSnapshot !== profile.uid) return;
 
+          const maxTs = rows.reduce(
+            (acc, r) => Math.max(acc, getMessageTimestampMs(r)),
+            0
+          );
+
           if (isThreadCurrentlyVisible(target.threadKey)) {
-            const maxTs = rows.reduce(
-              (acc, r) => Math.max(acc, getMessageTimestampMs(r)),
-              0
-            );
             markThreadAsRead(target.threadKey, maxTs);
             continue;
           }
 
-          const lastReadAt = lastReadMapRef.current[target.threadKey] ?? 0;
+          if (lastReadMapRef.current[target.threadKey] === undefined) {
+            if (maxTs > 0) {
+              lastReadMapRef.current = {
+                ...lastReadMapRef.current,
+                [target.threadKey]: maxTs,
+              };
+              saveLastReadMap(profile.uid, lastReadMapRef.current);
+              scheduleLastReadSync(3500);
+            }
+            delete unreadMsgsByThreadRef.current[target.threadKey];
+            continue;
+          }
+
+          const lastReadAt = lastReadMapRef.current[target.threadKey];
           const unreadMap: Record<string, number> = {};
           for (const row of rows) {
             if (row.senderId === currentUidSnapshot) continue;
@@ -1104,6 +1293,7 @@ export function ChatWorkspace({
     isThreadCurrentlyVisible,
     markThreadAsRead,
     recomputeUnreadCounts,
+    scheduleLastReadSync,
   ]);
 
   useEffect(() => {
@@ -1230,6 +1420,12 @@ export function ChatWorkspace({
       if (unreadSyncTimeoutRef.current !== null) {
         window.clearTimeout(unreadSyncTimeoutRef.current);
         unreadSyncTimeoutRef.current = null;
+      }
+      if (lastReadDirtyRef.current) {
+        void flushLastReadSyncRef.current();
+      } else if (lastReadSyncTimerRef.current !== null) {
+        window.clearTimeout(lastReadSyncTimerRef.current);
+        lastReadSyncTimerRef.current = null;
       }
       if (pollingIntervalRef.current !== null) {
         window.clearInterval(pollingIntervalRef.current);

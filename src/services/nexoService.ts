@@ -24,6 +24,7 @@ export {
   saveUserProfile,
   signInWithEmail,
   signOutCurrent,
+  updateUserLastReadJson,
   type SaveProfileInput,
 } from './nexo/authUsers';
 

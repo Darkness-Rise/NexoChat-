@@ -168,6 +168,20 @@ export async function saveUserProfile(input: SaveProfileInput): Promise<UserProf
   });
 }
 
+export async function updateUserLastReadJson(
+  rowId: string,
+  lastReadJson: string
+): Promise<UserProfileRow> {
+  return await tablesDB.updateRow<UserProfileRow>({
+    databaseId: APPWRITE_CONFIG.databaseId,
+    tableId: APPWRITE_CONFIG.tables.users,
+    rowId,
+    data: {
+      lastReadJson,
+    },
+  });
+}
+
 // Privacy-safe exact @usuario lookup (never exposes a public list of all users)
 export async function findUserByExactUsername(
   rawUsername: string

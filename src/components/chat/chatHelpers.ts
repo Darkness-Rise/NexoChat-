@@ -105,26 +105,103 @@ export function getServerInitials(name: string): string {
 
 export type LastReadMap = Record<string, number>;
 
+const MAX_LAST_READ_JSON_LENGTH = 15000;
+
 export function getLastReadStorageKey(userId: string): string {
   return `nexochat_last_read_${userId}`;
 }
 
-export function loadLastReadMap(userId: string): LastReadMap {
-  if (!userId || typeof window === 'undefined') return {};
+function parseLastReadTimestampValue(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const ms = Date.parse(trimmed);
+    if (Number.isFinite(ms) && ms >= 0) {
+      return ms;
+    }
+  }
+  return null;
+}
+
+export function parseLastReadJson(raw?: string | null): LastReadMap {
+  if (!raw || typeof raw !== 'string') return {};
   try {
-    const raw = window.localStorage.getItem(getLastReadStorageKey(userId));
-    if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return {};
     }
     const clean: LastReadMap = {};
     for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-        clean[k] = v;
+      const ts = parseLastReadTimestampValue(v);
+      if (k && ts !== null && ts > 0) {
+        clean[k] = ts;
       }
     }
     return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function mergeLastReadMaps(a: LastReadMap, b: LastReadMap): LastReadMap {
+  const merged: LastReadMap = {};
+  for (const [k, v] of Object.entries(a)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      merged[k] = v;
+    }
+  }
+  for (const [k, v] of Object.entries(b)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      const prev = merged[k] ?? 0;
+      if (v > prev) {
+        merged[k] = v;
+      }
+    }
+  }
+  return merged;
+}
+
+export function serializeLastReadMapToIsoJson(map: LastReadMap): string {
+  const entries = Object.entries(map)
+    .filter(([k, v]) => Boolean(k) && typeof v === 'number' && Number.isFinite(v) && v > 0)
+    .sort(([kA], [kB]) => kA.localeCompare(kB));
+
+  if (entries.length === 0) return '{}';
+
+  const buildJson = (items: Array<[string, number]>): string => {
+    const obj: Record<string, string> = {};
+    for (const [k, v] of items) {
+      obj[k] = new Date(v).toISOString();
+    }
+    return JSON.stringify(obj);
+  };
+
+  let serialized = buildJson(entries);
+  if (serialized.length <= MAX_LAST_READ_JSON_LENGTH) {
+    return serialized;
+  }
+
+  // If map grows very large, keep the most recent timestamps to fit Appwrite Text limits
+  const byRecency = [...entries].sort((a, b) => b[1] - a[1]);
+  while (byRecency.length > 0) {
+    byRecency.pop();
+    const sortedKeys = [...byRecency].sort(([kA], [kB]) => kA.localeCompare(kB));
+    serialized = buildJson(sortedKeys);
+    if (serialized.length <= MAX_LAST_READ_JSON_LENGTH) {
+      return serialized;
+    }
+  }
+  return '{}';
+}
+
+export function loadLastReadMap(userId: string): LastReadMap {
+  if (!userId || typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(getLastReadStorageKey(userId));
+    return parseLastReadJson(raw);
   } catch {
     return {};
   }
@@ -135,7 +212,7 @@ export function saveLastReadMap(userId: string, map: LastReadMap): void {
   try {
     window.localStorage.setItem(
       getLastReadStorageKey(userId),
-      JSON.stringify(map)
+      serializeLastReadMapToIsoJson(map)
     );
   } catch {
     // Ignore storage quota or private mode restrictions

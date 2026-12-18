@@ -7,6 +7,7 @@ export interface UserProfileRow extends Models.Row {
   bio?: string | null;
   avatarUrl?: string | null;
   bannerUrl?: string | null;
+  lastReadJson?: string | null;
   profileCompleted: boolean;
 }
 
